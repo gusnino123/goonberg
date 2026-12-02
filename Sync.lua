@@ -779,7 +779,7 @@ function Y:ShareKill(guid, instance, key, boss, items)
   send(msg, "GUILD", nil, "loot")
 end
 
-local function onKill(rest)
+local function onKill(from, rest)
   local guid, key, boss, instance, ids = strsplit("^", rest)
   if not guid or not key or key == "" then return end
   local items = {}
@@ -832,7 +832,7 @@ FI:On("CHAT_MSG_ADDON", function(_, prefix, text, channel, from)
     elseif kind == "N" then onScanRequest(who, rest)
     elseif kind == "C" then onCatchupRequest(who, rest)
     elseif kind == "R" then onResponding(rest)
-    elseif kind == "L" then onKill(rest)
+    elseif kind == "L" then onKill(from, rest)
     elseif kind == "P" then Y:OnTotals(who, rest)
     elseif kind == "T" then Y:OnTotalsRequest(who, rest)
     elseif kind == "V" then
