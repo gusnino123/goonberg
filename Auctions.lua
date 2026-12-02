@@ -161,17 +161,44 @@ local function key(e) return (e.id or e.n) .. ":" .. (e.q or 0) .. ":" .. (e.buy
 function A:Update(market, list, fresh)
   local d = self:Data()
   local now = time()
-  local pool = {}
-  for _, e in ipairs(d.lists[market] or {}) do
-    local k = key(e)
-    pool[k] = pool[k] or {}
-    table.insert(pool[k], e)
+  local old = d.lists[market] or {}
+  local byID, used, prevOf = {}, {}, {}
+  for _, p in ipairs(old) do
+    if p.aid then byID[p.aid] = p end
   end
-  -- each auction read, and what we knew of it before
-  local prevOf = {}
+  -- Reserve identified auctions before matching any legacy or just-posted rows.
   for _, e in ipairs(list) do
-    local same = pool[key(e)]
-    prevOf[e] = same and table.remove(same, 1) or nil
+    local p = byID[e.aid]
+    if p then
+      used[p] = true
+      byID[e.aid] = nil
+      if (e.q or 0) < (p.q or 0) then
+        -- Reconcile a partial sale at its actual quantity. The deposit
+        -- stays with the live remainder until the whole auction ends.
+        prevOf[e] = { posted = p.posted, expLo = p.expLo, expHi = p.expHi }
+        if not e.sold then prevOf[e].dep = p.dep end
+      else
+        prevOf[e] = p
+      end
+    end
+  end
+  local pool = {}
+  for _, p in ipairs(old) do
+    if not used[p] then
+      local k = key(p)
+      pool[k] = pool[k] or {}
+      table.insert(pool[k], p)
+    end
+  end
+  for _, e in ipairs(list) do
+    if not prevOf[e] then
+      for i, p in ipairs(pool[key(e)] or {}) do
+        if not e.aid or not p.aid then
+          prevOf[e] = table.remove(pool[key(e)], i)
+          break
+        end
+      end
+    end
   end
   -- What's left of a stack that sold in part is the same auction, smaller: the same
   -- item at the same price each, fewer of them. It keeps when it was posted and ends.
@@ -179,7 +206,7 @@ function A:Update(market, list, fresh)
     if not prevOf[e] and not e.sold and (e.buy or 0) > 0 then
       for _, same in pairs(pool) do
         for i, p in ipairs(same) do
-          if p.id == e.id and p.n == e.n and (p.q or 0) > (e.q or 0) and (p.buy or 0) > 0
+          if (not e.aid or not p.aid) and p.id == e.id and p.n == e.n and (p.q or 0) > (e.q or 0) and (p.buy or 0) > 0
             and math.abs(unitPrice(p) - unitPrice(e)) < 0.5 then
             prevOf[e] = { expLo = p.expLo, expHi = p.expHi, posted = p.posted }
             table.remove(same, i)
