@@ -34,7 +34,7 @@ function SH:Collect(now)
             local t, p, q, s = h[i], h[i + 1], h[i + 2], h[i + 3]
             -- (imported days sit at midday UTC exactly: Auctionator's, the shipped history)
             if type(t) == "number" and t >= from and t <= now and type(p) == "number" and p >= 0
-              and t % DAY ~= DAY / 2 then
+              and (s or 0) >= 0 and t % DAY ~= DAY / 2 then
               keep[#keep + 1] = math.floor(t); keep[#keep + 1] = math.floor(p)
               keep[#keep + 1] = math.floor(tonumber(q) or 0); keep[#keep + 1] = math.floor(tonumber(s) or 0)
             end

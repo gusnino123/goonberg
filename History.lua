@@ -1,6 +1,6 @@
 -- Goonberg Terminal: price history, statistics and the Goonberg Index level
 ---@type string, GoonbergTerminal
-local _, FI = ...
+local ADDON, FI = ...
 ---@class GT.History
 local H = {}
 FI.History = H
@@ -32,6 +32,8 @@ FI.History = H
 --   time, market price (copper, 0 = nothing listed), quantity listed, est. sold since previous scan
 H.STRIDE = 4
 local STRIDE = H.STRIDE
+-- A daily import provides a price and quantity, but cannot measure sales.
+local DAILY = -1
 local DAY = 86400
 H.DAY = DAY
 
@@ -166,7 +168,12 @@ function H.Compact(h, now, stride, sumField)
           if k == 1 and stride == STRIDE and v == 0 then v = out[lastIdx + 1] end
           out[lastIdx + k] = v
         end
-        if sumField then out[lastIdx + sumField - 1] = prevSum + h[i + sumField - 1] end
+        if sumField then
+          local current = h[i + sumField - 1]
+          if current ~= DAILY or prevSum ~= DAILY then
+            out[lastIdx + sumField - 1] = math.max(0, prevSum) + math.max(0, current)
+          end
+        end
       else
         lastIdx = #out + 1
         for k = 0, stride - 1 do out[lastIdx + k] = h[i + k] end
@@ -188,6 +195,27 @@ local function countAdd(it, itemID, now)
   end
 end
 
+local function scanSales(t, qty, prevT, prevQ)
+  if prevT and t > prevT and t - prevT <= 12 * 3600 then return math.max(0, prevQ - qty) end
+  return 0
+end
+
+-- A daily observation is provisional until a scan arrives on the same day.
+-- Older saves used zero for its sales and kept the import time on the item.
+local function replaceDaily(it, t)
+  local h = it.h
+  local n = #h
+  local last = h[n - 3]
+  if not last or math.floor(last / DAY) ~= math.floor(t / DAY) then return end
+  local oldImport = (not it.seen or it.seen < last) and h[n - 1] > 0 and
+    (it.imported == last or (it.src and it.imported and it.imported <= last) or
+     (last > t and last % 900 == 0 and h[n] == 0))
+  if h[n] == DAILY or oldImport then
+    for i = n, n - 3, -1 do h[i] = nil end
+    if it.imported and math.floor(it.imported / DAY) == math.floor(t / DAY) then it.imported = nil end
+  end
+end
+
 -- Adds one scan's result for an item. qty 0 means it wasn't listed this scan.
 ---@param realm GT.Realm
 ---@param itemID integer
@@ -204,15 +232,15 @@ function H.Record(realm, itemID, now, mkt, minPrice, qty, listings, depth)
     it = { h = {} }
     realm.items[itemID] = it
   end
+  replaceDaily(it, now)
   local h = it.h
   local n = #h
-  local sold = 0
-  if n >= STRIDE then
-    local prevT, prevQ = h[n - STRIDE + 1], h[n - STRIDE + 3]
-    -- Units that vanished since the last scan were bought (or cancelled/expired).
-    -- Only trusted when scans are close together.
-    if now - prevT <= 12 * 3600 and prevQ > qty then sold = prevQ - qty end
+  if n > 0 and h[n - 3] > now then
+    -- A newer scan arrived while the local scan was finishing.
+    H.Merge(realm, itemID, {{now, mkt, qty}}, {fine = true})
+    return it
   end
+  local sold = scanSales(now, qty, it.seen, it.qty or 0)
   h[n + 1] = now
   h[n + 2] = mkt
   h[n + 3] = qty
@@ -222,7 +250,7 @@ function H.Record(realm, itemID, now, mkt, minPrice, qty, listings, depth)
     it.mkt = mkt
     it.min = minPrice
     it.seen = now
-    it.src = nil
+    it.src, it.shared = nil, nil
   else
     it.min = nil
   end
@@ -241,6 +269,7 @@ function H.RecordGone(realm, itemID, t)
   local it = realm.items[itemID]
   if not it or (it.qty or 0) == 0 or not it.seen or it.seen >= t then return false end
   local h = it.h
+  replaceDaily(it, t)
   if #h > 0 and h[#h - STRIDE + 1] >= t then return false end
   H.Record(realm, itemID, t, 0, nil, 0, 0, nil)
   return true
@@ -621,10 +650,14 @@ function H.Merge(realm, itemID, points, opts)
     realm.items[itemID] = it
   end
   local h = it.h
-  local nh = #h
   for k = 2, #points do
     if points[k][1] < points[k - 1][1] then table.sort(points, byTime); break end
   end
+
+  if fine then
+    for _, p in ipairs(points) do if p[2] and p[2] > 0 then replaceDaily(it, p[1]) end end
+  end
+  local nh = #h
 
   -- Which points are new. j walks the history: the first point at or after this one
   -- (fine) or on or after its day (daily).
@@ -661,15 +694,15 @@ function H.Merge(realm, itemID, points, opts)
     local p = accept[a] and points[accept[a]]
     local t, m, q, s
     if p and (i > nh or p[1] < h[i]) then
-      t, m, q, s = p[1], p[2], p[3] or 0, 0
+      t, m, q, s = p[1], p[2], p[3] or 0, fine and 0 or DAILY
       a = a + 1
     else
       t, m, q, s = h[i], h[i + 1], h[i + 2], h[i + 3]
       i = i + STRIDE
     end
-    if fine then
-      -- sales between close points can be estimated across the merged series
-      if prevT then s = (t - prevT <= 12 * 3600 and prevQ > q) and (prevQ - q) or 0 end
+    if fine and s ~= DAILY then
+      -- Estimate drops between scans only, even when a daily price sits between them.
+      if prevT then s = scanSales(t, q, prevT, prevQ) end
       prevT, prevQ = t, q
     end
     out[n + 1], out[n + 2], out[n + 3], out[n + 4] = t, m, q, s
@@ -679,7 +712,7 @@ function H.Merge(realm, itemID, points, opts)
   local lastT, lastM, lastQ = out[n - 3], out[n - 2], out[n - 1]
   if fine then
     -- guild data: the newest point becomes the current price (lowest-now is unknown)
-    if not it.seen or lastT > it.seen then
+    if out[n] ~= DAILY and (not it.seen or lastT > it.seen) then
       it.mkt, it.qty, it.seen, it.min, it.shared, it.src = lastM, lastQ, lastT, nil, true, nil
     end
   elseif lastT > (it.seen or 0) and not (it.seen and time() - it.seen < OWN_PRICE_WINS) then
@@ -704,6 +737,7 @@ function H.RecordShared(realm, itemID, t, mkt, minPrice, qty, listings)
     realm.items[itemID] = it
   end
   local h = it.h
+  replaceDaily(it, t)
   local n = #h
   -- (one that just sold out and is listed again is news, however soon)
   local back = n > 0 and h[n - STRIDE + 3] == 0 and h[n - STRIDE + 1] < t
@@ -716,11 +750,7 @@ function H.RecordShared(realm, itemID, t, mkt, minPrice, qty, listings)
     -- older than what we have: slot it in by day
     return H.Merge(realm, itemID, { { t, mkt, qty } }) > 0
   end
-  local sold = 0
-  if n >= STRIDE then
-    local prevT, prevQ = h[n - STRIDE + 1], h[n - STRIDE + 3]
-    if t - prevT <= 12 * 3600 and prevQ > qty then sold = prevQ - qty end
-  end
+  local sold = scanSales(t, qty, it.seen, it.qty or 0)
   h[n + 1], h[n + 2], h[n + 3], h[n + 4] = t, mkt, qty, sold
   it.mkt, it.min, it.qty, it.cnt, it.seen = mkt, minPrice, qty, listings, t
   it.shared = true
@@ -841,6 +871,49 @@ function H.LongTerm(it, now)
     market = H.FairValue(it, now),
   }
 end
+
+-- Older releases appended morning scans after today's imported midday price.
+-- Only rebuild a saved series if it actually has an inversion. Retain ambiguous
+-- observations in timestamp order, discarding the drop across the inverted pair.
+local function repairScanOrder(it)
+  local h = it.h
+  if not h then return end
+  local bad
+  for i = 1 + STRIDE, #h, STRIDE do
+    if h[i] < h[i - STRIDE] then bad = true; break end
+  end
+  if not bad then return end
+  local rows = {}
+  for i = 1, #h, STRIDE do
+    local t, nextT = h[i], h[i + STRIDE]
+    local inverted = nextT and nextT < t
+    local provisional = inverted and it.imported and it.imported <= t and
+      math.floor(it.imported / DAY) == math.floor(t / DAY) and t % 900 == 0 and
+      h[i + 3] == 0 and t ~= it.seen and math.floor(t / DAY) == math.floor(nextT / DAY)
+    if not provisional then
+      local sold = h[i + 3]
+      if i > STRIDE and t < h[i - STRIDE] then sold = 0 end
+      rows[#rows + 1] = {t, h[i + 1], h[i + 2], sold, i}
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a[1] == b[1] then return a[5] < b[5] end
+    return a[1] < b[1]
+  end)
+  local ordered = {}
+  for _, row in ipairs(rows) do
+    for k = 1, STRIDE do ordered[#ordered + 1] = row[k] end
+  end
+  it.h = ordered
+end
+
+FI:On("ADDON_LOADED", function(_, name)
+  if name ~= ADDON or not FI.db or FI.db.repairedScanOrder then return end
+  for _, realm in pairs(FI.db.realms or {}) do
+    for _, it in pairs(realm.items or {}) do repairScanOrder(it) end
+  end
+  FI.db.repairedScanOrder = true
+end)
 
 -- One-time repair (0.26.2): before, a day of Auctionator data newer than your last
 -- scan replaced the scan's market price with Auctionator's lowest listing of that day.

@@ -620,7 +620,7 @@ local function sendCatchup(target, since)
     local id, h = list[i][1], list[i][2].h
     local pts = {}
     for k = 1, #h, 4 do
-      if h[k] > since and h[k + 1] > 0 then pts[#pts + 1] = { h[k], h[k + 1], h[k + 2] } end
+      if h[k] > since and h[k + 1] > 0 and h[k + 3] >= 0 then pts[#pts + 1] = { h[k], h[k + 1], h[k + 2] } end
     end
     if #pts > 0 then
       -- thin to one point per slot so long absences stay a few messages per item
