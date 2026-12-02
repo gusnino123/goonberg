@@ -414,9 +414,18 @@ Dungeon loot tables (`Loot/Data.lua`, built by `tools/build_loot.py`) come from
 [Dungeon Codex](https://github.com/dldvlpr-addons-wow/dungeonCodex) (GPL-2.0), whose boss loot
 lists come from [AtlasLootClassic](https://github.com/Hoizame/AtlasLootClassic) (GPL-2.0) and whose
 WoW Forever drop chances and new items come from [foreverchanges.pro](https://foreverchanges.pro).
-Thank you to all of them. To refresh the tables:
+Thank you to all of them. To refresh the tables, fetch the full Dungeon Codex commit already pinned
+by the generator. It verifies the checkout revision and parses the Lua tables without executing
+supplier code:
 
 ```
-git clone --depth 1 https://github.com/dldvlpr-addons-wow/dungeonCodex /tmp/dungeonCodex
-python tools/build_loot.py /tmp/dungeonCodex
+export DUNGEON_CODEX_COMMIT="8118ef220e7e9dbb4fd3aa923a579ae3bec81d67"
+export DUNGEON_CODEX_DIR="$(mktemp -d)"
+git init "$DUNGEON_CODEX_DIR"
+git -C "$DUNGEON_CODEX_DIR" remote add origin https://github.com/dldvlpr-addons-wow/dungeonCodex
+git -C "$DUNGEON_CODEX_DIR" fetch --depth 1 origin "$DUNGEON_CODEX_COMMIT"
+git -C "$DUNGEON_CODEX_DIR" checkout --detach FETCH_HEAD
+python tools/build_loot.py "$DUNGEON_CODEX_DIR"
 ```
+
+To update the data source, review another full commit ID and pass it as the optional second argument.
