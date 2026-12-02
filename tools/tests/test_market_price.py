@@ -29,6 +29,7 @@ print(addon.History.MarketPrice(flat, qty))
             ([(100, 1), (15100, 100)], 100),
             ([(5, 2), (400, 100)], 4),  # round the unit price before testing the jump
             ([(30, 10)], 3),
+            ([(50, 5), (55, 5), (1200, 100)], 11),  # take a partial final stack
         ]:
             with self.subTest(rows=rows):
                 units = {}

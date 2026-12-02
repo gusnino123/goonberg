@@ -155,7 +155,8 @@ def market_price(units):
         got += take
         if got >= want:
             break
-    return int(s / got + 0.5) if got else 0, total
+    price = int(s / got + 0.5) if got else 0
+    return price, total
 
 
 def add_listings(listings, units):
