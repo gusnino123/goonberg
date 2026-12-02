@@ -112,7 +112,8 @@ A.UnitPrice = unitPrice
 -- readable (an item the game hasn't loaded yet comes back without a name).
 local function readLegacy()
   local out, complete = {}, true
-  local n = GetNumAuctionItems("owner") or 0
+  local n = GetNumAuctionItems("owner")
+  if not n then return out, false end
   for i = 1, n do
     local name, _, count, _, _, _, _, minBid, _, buyout, bidAmount, _, _, _, _, saleStatus, itemID = GetAuctionItemInfo("owner", i)
     if name and itemID then
@@ -134,13 +135,13 @@ end
 -- and its time left is when that mail arrives.
 local function readModern()
   local out, complete = {}, true
-  local ok, list = pcall(C_AuctionHouse.GetOwnedAuctions)
-  if not ok or type(list) ~= "table" then return out, false end
+  local list = C_AuctionHouse.GetOwnedAuctions()
+  if type(list) ~= "table" then return out, false end
   for _, a in ipairs(list) do
     local id = a.itemKey and a.itemKey.itemID
     if id then
       local name, loading = FI:ItemName(id)
-      if loading then complete = false end
+      if loading or not name then complete = false end
       local q = a.quantity or 1
       local sold = a.status == 1
       local amount = a.buyoutAmount or 0
@@ -148,6 +149,8 @@ local function readModern()
         id = id, n = name, q = q, aid = a.auctionID, buy = sold and amount or amount * q, bid = a.bidAmount or 0, minBid = 0,
         secs = a.timeLeftSeconds, sold = sold or nil, mailAt = sold and a.timeLeftSeconds and true or nil,
       }
+    else
+      complete = false
     end
   end
   return out, complete
@@ -365,27 +368,39 @@ if hooksecurefunc and CA and CA.PostItem then
     A:AddPosted(id, quantity or 1, buyout or 0, bid or 0, dep, 1)
   end)
 end
-local tries = 0
+local retry, tries = nil, 0
 function A:Read()
   if not FI.ahOpen then return end
-  local list, complete
+  local read
   -- the classic owner list when the client has it: its prices are per auction, as
   -- the game's Auctions tab shows them. (Some clients also have the modern list, but
   -- there its buyout can already be the whole auction's, which counted it twice.)
   if GetNumAuctionItems and GetAuctionItemInfo then
-    list, complete = readLegacy()
+    read = readLegacy
   elseif C_AuctionHouse and C_AuctionHouse.GetOwnedAuctions then
-    list, complete = readModern()
+    read = readModern
   else
     return
   end
   -- a few items still loading: read again in a moment rather than lose them
-  if not complete and tries < 3 then
-    tries = tries + 1
-    C_Timer.After(1, function() A:Read() end)
+  local ok, list, complete = pcall(read)
+  if not ok or not complete then
+    if retry then return end
+    if tries < 3 then
+      tries = tries + 1
+      local token = {}
+      retry = token
+      C_Timer.After(1, function()
+        if retry ~= token then return end
+        retry = nil
+        A:Read()
+      end)
+    else
+      tries = 0
+    end
     return
   end
-  tries = 0
+  retry, tries = nil, 0
   self:Update(FI.ahMarket or "home", list, self.readThisVisit)
   self.readThisVisit = true
 end
@@ -407,6 +422,7 @@ FI:On("FI_AH_OPEN", function()
   C_Timer.After(2, function() A:Query() end)
 end)
 FI:On("FI_AH_CLOSED", function()
+  retry, tries = nil, 0
   A.readThisVisit = false
   A:FlushAwaiting(true) -- the list can't be read any more: say the held lines now
 end)
