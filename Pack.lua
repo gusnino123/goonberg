@@ -229,6 +229,21 @@ local VIEW = { __index = function(v, k)
   return h
 end }
 
+-- Older saved items have no stock timestamp. Their history records a
+-- disappearance as zero price and quantity (imports can have price only).
+local function stockTime(it)
+  if not it then return 0 end
+  local seen = it.seen or 0
+  if it.qty == 0 then
+    if it.stockAt then return math.max(seen, it.stockAt) end
+    for i = #it.h - STRIDE + 1, 1, -STRIDE do
+      if it.h[i] <= seen then break end
+      if it.h[i + 1] == 0 and it.h[i + 2] == 0 then return it.h[i] end
+    end
+  end
+  return seen
+end
+
 local function build(realm, id, pk, s)
   local own = realm.items[id]
   local p, q, t = newest(pk, s)
@@ -237,9 +252,11 @@ local function build(realm, id, pk, s)
   if own then for k, x in pairs(own) do if k ~= "h" then v[k] = x end end end
   v.own, v.pack, v.packed = own, pk, s
   if p and packWins(own, t) then
-    -- (no lowest listing: what your last scan saw isn't the latest any more)
-    v.mkt, v.qty, v.imported, v.src, v.packT = p, q, t, P.SOURCE, t
-    v.min, v.cnt, v.shared = nil, nil, nil
+    v.mkt, v.imported, v.src, v.packT = p, t, P.SOURCE, t
+    v.shared = nil
+  end
+  if pk.data.t > stockTime(own) then
+    v.qty, v.min, v.cnt = q or 0, nil, nil
   end
   return setmetatable(v, VIEW)
 end
@@ -248,7 +265,7 @@ local function current(v, own)
   if v.own ~= own then return false end
   if not own then return true end
   return v.ofH == own.h and v.ofN == #own.h and v.ofSeen == own.seen and v.ofImported == own.imported
-    and v.ofMkt == own.mkt and v.ofQty == own.qty
+    and v.ofMkt == own.mkt and v.ofQty == own.qty and v.ofStockAt == own.stockAt
 end
 
 ---An item's price data: its own, or (with a price pack) a read-only view of it with the
@@ -266,6 +283,7 @@ function FI:Item(itemID, realm)
   v = build(realm, itemID, pk, s)
   if not v then return own end
   if own then
+    v.ofStockAt = own.stockAt
     v.ofH, v.ofN, v.ofSeen, v.ofImported, v.ofMkt, v.ofQty = own.h, #own.h, own.seen, own.imported, own.mkt, own.qty
   end
   pk.views[itemID] = v

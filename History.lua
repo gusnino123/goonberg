@@ -265,6 +265,7 @@ function H.Record(realm, itemID, now, mkt, minPrice, qty, listings, depth, soon)
   else
     it.min = nil
   end
+  it.stockAt = qty == 0 and now or nil -- seen is the last positive price
   it.qty = qty
   it.cnt = listings
   it.d = depth
