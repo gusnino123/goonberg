@@ -332,8 +332,13 @@ function LB:Run(opts)
     extra = craftMats(realm)
   end
   local ids = {}
+  local packed = FI.Pack:Items(realm) or {}
+  for id in pairs(packed) do
+    if self:InBasket(id, opts.basket, extra) then ids[#ids + 1] = id end
+  end
   for id, it in pairs(realm.items) do
-    if it.h and #it.h >= FI.History.STRIDE * self.MIN_DAYS and self:InBasket(id, opts.basket, extra) then
+    if not packed[id] and it.h and #it.h >= FI.History.STRIDE * self.MIN_DAYS
+      and self:InBasket(id, opts.basket, extra) then
       ids[#ids + 1] = id
     end
   end
@@ -353,7 +358,14 @@ function LB:Coverage()
       if not last or t > last then last = t end
     end
   end
+  local packTime = FI.Pack:Time(realm)
+  if packTime then
+    first = math.min(first or packTime, packTime)
+    last = math.max(last or packTime, packTime)
+    for day in pairs(FI.Pack:Days(realm)) do first = math.min(first, day * DAY) end
+  end
   if not first then return 0 end
   first = math.max(first, time() - self.LOOKBACK)
-  return math.floor((last - first) / DAY) + 1, first
+  if last < first then return 0 end
+  return math.floor(last / DAY) - math.floor(first / DAY) + 1, first
 end

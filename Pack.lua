@@ -201,6 +201,12 @@ local function packOf(realm)
   return P.packs.neutral
 end
 
+-- Packed item IDs for market-wide queries, including items with no local scans.
+function P:Items(realm)
+  local pk = packOf(realm)
+  return pk and pk.data.items
+end
+
 -- The pack, and its string for an item
 local function entry(realm, id)
   local pk = packOf(realm)

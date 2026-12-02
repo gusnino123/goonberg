@@ -257,10 +257,14 @@ function T:Refresh()
   local o = opts()
   local key = optsKey(o)
   local res = LB.results
-  local stale = not res or res.key ~= key or res.market ~= FI.realmKey or (res.scan ~= FI:Realm().lastScan)
-  if stale and not (LB.running and LB.running.key == key) then
+  local realm = FI:Realm()
+  local packed = FI.Pack:Items(realm)
+  local function current(job)
+    return job and job.key == key and job.market == realm and job.scan == realm.lastScan and job.pack == packed
+  end
+  if not current(LB.running or res) then
     LB:Run(o)
-    LB.running.key, LB.running.market, LB.running.scan = key, FI.realmKey, FI:Realm().lastScan
+    LB.running.key, LB.running.market, LB.running.scan, LB.running.pack = key, realm, realm.lastScan, packed
   end
   if LB.running then
     self.rows = {}
