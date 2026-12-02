@@ -656,6 +656,8 @@ local help = {
   "/goon sell <item> <price each> [x20] [short|medium|long]  - post it at the AH in one press (put it in a macro)",
   "/goon sell save [<item> <price each> [x5]]  - keep a price and stack size: click it on the Quick sell panel at the AH, or /goon sell <item>  |  sell list|remove <item>|panel on|off|reset",
   "/goon buypopup move  - drag a box to where the AH Buy popup should open (reset puts it back)",
+  "/goon ladder  - buy and post from Market Depth on the Chart tab (AH open)  |  /goon ladder debug",
+  "/goon price <item>  - every source behind its price  |  /goon share on|off  - your P&L totals on the guild leaderboard",
   "/goon data  - Goonberg Data: daily Blizzard prices for your market  |  on|off  |  normal|pvp|rp|rppvp|auto (your realm's kind)",
   "/goon import  - pull price history from Auctionator (also automatic at login; /goon import off)",
   "/goon tsm  - TradeSkillMaster prices on tooltips and in crafting | /goon tsm on|off|<price source>",
@@ -782,7 +784,15 @@ SlashCmdList.GOONBERG = function(msg)
     FI.ChartTab.view = "Profile"
     FI.UI:ShowItem(id)
   elseif cmd == "share" then
-    FI.Share:Command()
+    -- /goon share on|off: the guild leaderboard. /goon share: price history (Share.lua)
+    local arg = rest:lower()
+    if arg == "on" or arg == "off" then
+      FI.Sync:SetSharing(arg == "on")
+      FI:Print(arg == "on" and "You're on your guild's leaderboard: guildmates see your P&L totals (today, 7 and 30 days), nothing else."
+        or "Stopped sharing: your row is gone from your guild's leaderboard.")
+    else
+      FI.Share:Command()
+    end
   elseif cmd == "salvager" then
     local D, arg = FI.Disenchant, (rest or ""):lower()
     if arg == "on" or arg == "off" then
@@ -847,16 +857,6 @@ SlashCmdList.GOONBERG = function(msg)
       local sum = 0
       for _, b in ipairs(banks) do sum = sum + b.total end
       FI:Print("All your banks on this realm: %s (%d characters).", FI.Money(sum), #banks)
-    end
-  elseif cmd == "share" then
-    -- the guild leaderboard: /goon share on|off
-    local arg = rest:lower()
-    if arg == "on" or arg == "off" then
-      FI.Sync:SetSharing(arg == "on")
-      FI:Print(arg == "on" and "You're on your guild's leaderboard: guildmates see your P&L totals (today, 7 and 30 days), nothing else."
-        or "Stopped sharing: your row is gone from your guild's leaderboard.")
-    else
-      FI:Print("Leaderboard sharing is %s. /goon share on|off  (P&L tab > Leaderboard)", FI.Sync:Sharing() and "on" or "off")
     end
   elseif cmd == "price" then
     -- where an item's price comes from: /goon price [item]  (add "forget vendor" to drop a vendor price)

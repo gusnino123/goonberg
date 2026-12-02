@@ -1,6 +1,6 @@
 # CurseForge listing
 
-Copy these into the new project form.
+What the CurseForge project page should say. CurseForge's upload API can't change the page, so paste changes in by hand (the formatted version, ready to copy from a browser, is `description.html`).
 
 - **Name:** Goonberg Terminal
 - **Summary:** A trading terminal for the Auction House: price charts, deals, alerts, crafting profit, quick buy and quick sell. Built for WoW Forever.
@@ -10,7 +10,7 @@ Copy these into the new project form.
 - **Logo:** `logo.png` (400 x 400)
 - **Source:** https://github.com/gusnino123/goonberg
 - **Issues:** https://github.com/gusnino123/goonberg/issues
-- **Optional dependency:** Auctionator
+- **Optional dependencies:** Auctionator, TradeSkillMaster, Goonberg Data (set by the upload script on every release)
 
 ## Description
 
@@ -27,8 +27,11 @@ Type **/goon** in game, or click the button on your minimap.
 ## What it does
 
 - **Charts:** candlestick price charts with zoom, moving averages, market depth and price alerts you can drag.
+- **Price ladder:** with the AH open, click a price in Market Depth to buy up to it, or right-click to post just under it.
+- **Profile:** one page per item: price, trading, weekly pattern, crafting and what you hold.
 - **Overview:** the whole market at a glance, with the biggest gainers and losers and the Goonberg Index.
-- **Deals:** listings priced under what they're worth, to flip, vendor or disenchant. Rare finds get their own pop-up.
+- **Deals:** listings priced under what they're worth, to flip, vendor or disenchant. Rare finds get their own pop-up. **Resets** finds thin markets you could buy out and relist higher.
+- **Strategy Lab:** test trading ideas (weekly flips, buying the dip) on past prices.
 - **Crafting:** what every recipe you know costs to craft, what it sells for and your profit after the AH cut.
 - **Quick buy:** set the most you'll pay for a commodity, then buy with a macro key.
 - **Quick sell:** post your regular items in one click, at the price and stack size you saved.
@@ -54,7 +57,8 @@ Guildmates running Goonberg share their scans over the game's addon channel, so 
 
 ## Good to know
 
-- **Sales are estimates.** The game doesn't show what sold, so Goonberg counts listings that disappear between scans. That includes cancelled and expired auctions.
+- **Listings, not sales.** WoW doesn't tell addons what sold or what anyone wants to buy (there are no buy orders). "Est. sold" counts listings that disappear between scans. Ones about to expire aren't counted, but cancelled ones are, so it's an upper bound.
+- **The AH cut** is 5% at your faction's AH and 15% at the neutral one; every profit uses the right one.
 - **Deals are as fresh as the last scan.** Someone may have bought them already.
 - **/goon help** lists every command.
 
