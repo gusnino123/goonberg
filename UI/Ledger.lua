@@ -446,6 +446,24 @@ local function showLink()
       T:Refresh()
       C_Timer.After(5.2, function() if T.frame and T.frame:IsVisible() then T:Refresh() end end)
     end
+  elseif link and link.state == "suspended" then
+    text = ("|cffffd100Link with %s suspended.|r Their saved trades remain, but no ledger data is exchanged until you link again and they accept."):format(link.name)
+    buttons = 2
+    b1:SetLabel("Link again")
+    b1.tip = { "Request fresh consent", "Sends a new question if this player is currently in your guild roster." }
+    b1.action = function() say(FI.Partner:Invite(link.name)) end
+    local sure = T.confirmUnlink and GetTime() < T.confirmUnlink
+    b2:SetLabel(sure and "Really remove?" or "Remove link")
+    b2.tip = { "Remove saved link", "Deletes this partner's saved trades and payments from your ledger." }
+    b2.action = function()
+      if T.confirmUnlink and GetTime() < T.confirmUnlink then
+        T.confirmUnlink = nil
+        return say(FI.Partner:Unlink())
+      end
+      T.confirmUnlink = GetTime() + 5
+      T:Refresh()
+      C_Timer.After(5.2, function() if T.frame and T.frame:IsVisible() then T:Refresh() end end)
+    end
   elseif asker then
     text = ("|cffffd100%s wants to link ledgers with you.|r You'd both see each other's AH purchases and sales here, nothing else."):format(asker)
     buttons = 2

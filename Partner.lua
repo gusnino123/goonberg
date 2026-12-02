@@ -5,8 +5,8 @@
 -- accepts. Only AH purchases and sales are sent, only to that one player, by addon
 -- whisper; nothing goes to the guild. Unlinking removes the other's trades from your
 -- saved data. A link belongs to the character that made it.
---   I1                     will you link with me?
---   A1 / D1                yes / no (also: the asker taking the question back)
+--   I2:<nonce>             will you link with me? (the nonce binds this question)
+--   A2:<nonce> / D2:<nonce> yes / no (also: the asker taking the question back)
 --   U1                     the link is over
 --   H1:<ledger>:<have>:<r> hello: "of your ledger <ledger> I hold trades up to number
 --                          <have>". r = 1 asks for a hello back, so both sides catch up
@@ -29,13 +29,23 @@ local b36, n36 = Y.b36, Y.n36
 
 local PREFIX = "GoonbergPair"
 local PROTO = "1"
+local LINK_PROTO = "2"
 local MSG_MAX = 250
 local CHUNK = 60                 -- trades per chunk: a lost message costs one chunk, not the whole transfer
 local PAUSE_AHEAD_MAX = 7200     -- a pause from the partner can't start further ahead than this (0.43.0/0.43.1 started an hour late)
+local PAUSE_RECEIVE_SKEW = 300   -- peer pause transitions cannot claim more than five minutes of history
 local PAUSES_SENT = 10           -- the newest pauses each W message carries
 local INVITE_KEEP = 7 * 86400    -- an unanswered question is forgotten after a week
 local NAME_MAX = 100
-P.MIN_VERSION = "0.41"           -- the first Goonberg that can link
+local TRANSFER_TTL = 5 * 60
+local MAX_TRANSFER_BYTES = 16 * 1024
+local MAX_TRANSFER_MESSAGES = CHUNK
+local MAX_RETAINED_ENTRIES = 10000
+local MAX_PAUSES = 256
+local MAX_SEQUENCE = 2147483647
+local MAX_QUANTITY = 2147483647
+local MAX_WIRE_NUMBER = 9007199254740991
+P.MIN_VERSION = "0.54"           -- the first Goonberg with identity-bound linking
 
 local CI = C_ChatInfo
 
@@ -45,20 +55,25 @@ local function short(full) return (full and full:match("^([^%-]+)")) or full end
 -- The same player? Addon chat on some servers adds a surname ("Bob Smith" for "Bob").
 local function same(a, b)
   if not a or not b then return false end
+  a, b = short(a), short(b)
   a, b = a:lower(), b:lower()
   return a == b or a:sub(1, #b + 1) == b .. " " or b:sub(1, #a + 1) == a .. " "
+end
+
+local function whole(n, lo, hi)
+  return type(n) == "number" and n == math.floor(n) and n >= lo and n <= hi
 end
 
 local function changed(...) FI:Fire("FI_PARTNER_CHANGED", ...) end
 
 -- ---------------------------------------------------------------------------
 -- Saved data: per character, with your faction's market (FI:Market("home"))
---   link = { name, state = "invited"|"linked", at, split,
+--   link = { name, id, state = "invited"|"linked"|"suspended", at, split,
 --            epoch, have, entries, synced,   -- the partner's trades we hold
 --            off = { { a, b }, ... },        -- pauses (P:Pause), shared with the partner
 --            paid = { { t, d = "out"|"in", g, via = "trade"|"mail"|"typed" }, ... } }
 --                                            -- gold between the two of you (P:Payments)
---   invites = { [name] = when they asked }
+--   invites = { [identity] = { name, id, nonce, at } }
 --   only = { [lowercase item name] = item name }  -- the items the totals count (none: all)
 -- ---------------------------------------------------------------------------
 function P:Data()
@@ -86,21 +101,112 @@ function P:Ready()
   return self.ready == true and CI ~= nil and CI.SendAddonMessage ~= nil and IsInGuild() and true or false
 end
 
--- The newest unanswered question, or the one from `name`
-function P:Asker(name)
-  local who, newest
-  for n, t in pairs(self:Data().invites) do
-    if name and name ~= "" then
-      if same(n, name) then return n end
-    elseif not newest or t > newest then
-      who, newest = n, t
+local function requestRoster()
+  if Y.RefreshRoster then Y.RefreshRoster() end
+end
+
+local function guildIdentity(name, exact)
+  local member, online, id, available = Y:GuildMemberIdentity(name, exact)
+  if not available then requestRoster() end
+  return member, online, id, available
+end
+
+local function newNonce()
+  local parts = {}
+  for i = 1, 6 do
+    local part = b36(math.random(0, 46655))
+    parts[i] = ("000" .. part):sub(-3)
+  end
+  return table.concat(parts)
+end
+
+local function validNonce(value)
+  return type(value) == "string" and #value == 18 and value:match("^[0-9a-z]+$") ~= nil
+end
+
+local function findInvite(data, name)
+  local foundKey, found, newest, looseKey, loose, ambiguous
+  local wanted = name and name ~= "" and name:lower() or nil
+  for key, invite in pairs(data.invites) do
+    if type(invite) == "table" and type(invite.name) == "string" and type(invite.id) == "string"
+        and validNonce(invite.nonce) and type(invite.at) == "number" then
+      if wanted then
+        if tostring(key):lower() == wanted or invite.id:lower() == wanted or invite.name:lower() == wanted then
+          return key, invite
+        elseif same(invite.name, name) then
+          if loose then ambiguous = true else looseKey, loose = key, invite end
+        end
+      elseif not newest or invite.at > newest then
+        foundKey, found, newest = key, invite, invite.at
+      end
     end
   end
-  return who
+  if wanted then return not ambiguous and looseKey or nil, not ambiguous and loose or nil end
+  return foundKey, found
+end
+
+-- The newest unanswered question, or the one from `name`. Legacy timestamp-only
+-- questions are deliberately not accepted because they were never identity-bound.
+function P:Asker(name)
+  local _, invite = findInvite(self:Data(), name)
+  return invite and invite.name or nil
+end
+
+local function suspend(link)
+  if not link or link.state ~= "linked" then return end
+  link.state, link.suspended = "suspended", time()
+  P.session, P.sentThrough = nil, nil
+  Y:DropTagged("ledger")
+  FI:Print("The ledger link with %s is suspended because they are no longer in your guild roster. Saved trades remain, but linking again requires both of you to consent.", link.name)
+  changed()
+end
+
+-- Revalidates an existing link against a non-empty roster. Legacy links are upgraded
+-- only when their saved name uniquely resolves; absent peers are suspended, never
+-- silently resumed, so leaving and returning requires a new invitation and acceptance.
+function P:ValidateLink()
+  local link = self:Link()
+  if not link or link.state ~= "linked" then return false end
+  local member, _, id, available = guildIdentity(link.id or link.name, link.id ~= nil)
+  if not available then return false end
+  if not member or (link.id and id ~= link.id) then suspend(link); return false end
+  if link.id ~= id or link.name ~= member then
+    link.id, link.name = id, member
+    changed()
+  end
+  return true
+end
+
+function P:AuthorizedLink()
+  if not self:Ready() or not self:ValidateLink() then return nil end
+  return self:Link()
 end
 
 local function whisper(msg, to, tag, first)
-  Y.Send(msg, "WHISPER", to, tag or "pair", first, PREFIX)
+  local member, _, id, available = guildIdentity(to, true)
+  if not available or not member or not id then return false end
+
+  local kind = msg:sub(1, 1)
+  local association, requiredState, requiredNonce
+  if kind == "I" then
+    association, requiredState, requiredNonce = P:Link(), "invited", msg:match("^I%d+:(.+)$")
+  elseif kind == "A" or kind == "H" or kind == "S" or kind == "B" or kind == "E" or kind == "W" or kind == "C" then
+    association, requiredState = P:Link(), "linked"
+  end
+  if association and association.id ~= id then return false end
+  if requiredState and (not association or association.state ~= requiredState) then return false end
+
+  local function stillAuthorized(target)
+    local _, _, currentId, rosterAvailable = Y:GuildMemberIdentity(target, true)
+    if not rosterAvailable or currentId ~= id then
+      if association and association.state == "linked" then P:ValidateLink() end
+      return false
+    end
+    if not association then return true end
+    if P:Link() ~= association or association.state ~= requiredState or association.id ~= id then return false end
+    return not requiredNonce or association.nonce == requiredNonce
+  end
+  return Y.Send(msg, "WHISPER", member, tag or "pair", first, PREFIX, stillAuthorized)
 end
 
 -- ---------------------------------------------------------------------------
@@ -118,19 +224,26 @@ local function newEpoch(d)
   d.pairEpoch = b36(time()) .. b36(math.random(1, 46655))
   d.pairSeq = 0
   for _, e in ipairs(d.entries) do e.sn = nil end
+  P.numberedData, P.numberedCount, P.numberedEntries = nil, nil, nil
 end
 
 function P:Numbered()
   local d = FI.Ledger:Data()
   if not d.pairEpoch then newEpoch(d) end
+  if self.numberedData == d and self.numberedCount == #d.entries
+    and self.numberedSeq == (d.pairSeq or 0) then return d end
   local seq = d.pairSeq or 0
+  local numbered = {}
   for _, e in ipairs(d.entries) do
     if not e.sn and shareable(e) then
       seq = seq + 1
       e.sn = seq
     end
+    if e.sn and shareable(e) then numbered[#numbered + 1] = e end
   end
+  table.sort(numbered, function(a, b) return a.sn < b.sn end)
   d.pairSeq = seq
+  self.numberedData, self.numberedCount, self.numberedSeq, self.numberedEntries = d, #d.entries, seq, numbered
   return d
 end
 
@@ -145,10 +258,13 @@ end
 local function decode(s)
   local a, t, k, q, g, f, name = s:match("^(%w+),(%w+),([bs]),(%w+),(%w+),(%w+),(.+)$")
   local sn, when = n36(a), n36(t)
-  if not sn or not when or when > time() + 86400 then return nil end
+  local qty, gross, fee = n36(q), n36(g), n36(f)
+  if not whole(sn, 1, MAX_SEQUENCE) or not whole(when, 1, MAX_WIRE_NUMBER)
+    or when > time() + 86400 or not whole(qty, 1, MAX_QUANTITY)
+    or not whole(gross, 0, MAX_WIRE_NUMBER) or not whole(fee, 0, gross) then return nil end
   name = name:gsub("|", ""):gsub("%c", " "):sub(1, NAME_MAX)
   if name:gsub("%s", "") == "" then return nil end
-  return { sn = sn, t = when, k = k == "b" and "buy" or "sale", q = math.max(1, n36(q) or 1), g = n36(g) or 0, f = n36(f) or 0, i = name }
+  return { sn = sn, t = when, k = k == "b" and "buy" or "sale", q = qty, g = gross, f = fee, i = name }
 end
 P.Encode, P.Decode = encode, decode
 
@@ -167,45 +283,46 @@ local function heldLast(link)
 end
 
 function P:Hello(wantReply)
-  local link = self:Link()
-  if not link or link.state ~= "linked" or not self:Ready() then return false end
-  whisper(("H%s:%s:%s:%s"):format(PROTO, link.epoch or "0", b36(link.have or 0), wantReply and "1" or "0"), link.name, "pair", true)
+  local link = self:AuthorizedLink()
+  if not link then return false end
+  local sent = whisper(("H%s:%s:%s:%s"):format(PROTO, link.epoch or "0", b36(link.have or 0), wantReply and "1" or "0"), link.name, "pair", true)
   -- queued in front of the hello, so it's read first
   local t = heldLast(link)
   if t then whisper(("C%s:%s:%s:%s"):format(PROTO, link.epoch or "0", b36(link.have), b36(t)), link.name, "pair", true) end
-  return true
+  return sent == true
 end
 
--- Your trades numbered above `from`, in chunks. Each chunk says where it starts, so the
--- chunks form a chain and the receiver notices a missing one.
+-- The next chunk of your trades numbered above `from`.  The receiver asks for the next
+-- chunk after committing this one, so an accepted partner cannot queue the whole ledger
+-- repeatedly and each side still eventually receives every ordinary trade.
 function P:SendFrom(from)
-  local link = self:Link()
-  if not link or link.state ~= "linked" or not self:Ready() then return end
+  local link = self:AuthorizedLink()
+  if not link then return end
   local d = self:Numbered()
   local list = {}
-  for _, e in ipairs(d.entries) do
-    if e.sn and e.sn > from and shareable(e) then list[#list + 1] = e end
+  local entries = self.numberedEntries
+  local first, after = 1, #entries + 1
+  while first < after do
+    local mid = math.floor((first + after) / 2)
+    if entries[mid].sn <= from then first = mid + 1 else after = mid end
   end
+  for i = first, math.min(first + CHUNK - 1, #entries) do list[#list + 1] = entries[i] end
   if Y.RefreshRoster then Y.RefreshRoster() end
-  local to, cursor, i = link.name, from, 1
-  repeat
-    local last = math.min(#list, i + CHUNK - 1)
-    local through = last >= #list and d.pairSeq or list[last].sn
-    whisper(("S%s:%s:%s:%s:%s"):format(PROTO, d.pairEpoch, b36(cursor), b36(through), b36(math.max(0, last - i + 1))), to, "ledger")
-    local cur = "B"
-    for j = i, last do
-      local text = encode(list[j])
-      if #cur + #text + 1 > MSG_MAX then
-        whisper(cur, to, "ledger")
-        cur = "B"
-      end
-      cur = (cur == "B") and (cur .. text) or (cur .. ";" .. text)
+  local to = link.name
+  local through = #list < CHUNK and d.pairSeq or list[#list].sn
+  whisper(("S%s:%s:%s:%s:%s"):format(PROTO, d.pairEpoch, b36(from), b36(through), b36(#list)), to, "ledger")
+  local cur = "B"
+  for _, entry in ipairs(list) do
+    local text = encode(entry)
+    if #cur + #text + 1 > MSG_MAX then
+      whisper(cur, to, "ledger")
+      cur = "B"
     end
-    if cur ~= "B" then whisper(cur, to, "ledger") end
-    whisper("E" .. PROTO .. ":" .. b36(through), to, "ledger")
-    cursor, i = through, last + 1
-  until i > #list
-  self.sentThrough = d.pairSeq
+    cur = (cur == "B") and (cur .. text) or (cur .. ";" .. text)
+  end
+  if cur ~= "B" then whisper(cur, to, "ledger") end
+  whisper("E" .. PROTO .. ":" .. b36(through), to, "ledger")
+  self.sentThrough = through
 end
 
 -- ---------------------------------------------------------------------------
@@ -221,8 +338,8 @@ local function pauses(link)
 end
 
 function P:SendPauses()
-  local link = self:Link()
-  if not link or link.state ~= "linked" or not self:Ready() then return end
+  local link = self:AuthorizedLink()
+  if not link then return end
   local list = pauses(link)
   local parts = {}
   for i = math.max(1, #list - PAUSES_SENT + 1), #list do
@@ -231,22 +348,48 @@ function P:SendPauses()
   whisper("W" .. PROTO .. ":" .. table.concat(parts, ","), link.name, "pair", true)
 end
 
--- Their list into ours: the same pause (same start) closed on either side is closed
+-- A peer may only introduce or change a pause when its transition is live (or in the
+-- legacy ahead window). This keeps local saved pauses working, but delayed or forged W
+-- messages cannot rewrite settled rows.
+local function currentPauseTransition(link, t, now)
+  local earliest = now - PAUSE_RECEIVE_SKEW
+  if link.at then earliest = math.max(earliest, link.at) end
+  return t >= earliest and t < now + PAUSE_AHEAD_MAX
+end
+
+-- Their list into ours: the same pause (same start) closed on either side is closed.
 local function onPauses(link, body)
   local list, grew = pauses(link), false
   local byStart = {}
   for _, w in ipairs(list) do byStart[w.a] = w end
   local now = time()
-  for a36, b36s in body:gmatch("(%w+)%-(%w+)") do
+  if body == "" then return end
+  if body:sub(1, 1) == "," or body:sub(-1) == "," or body:find(",,", 1, true) then return end
+  local incoming, incomingStarts, additions = {}, {}, 0
+  for text in body:gmatch("[^,]+") do
+    local a36, b36s = text:match("^(%w+)%-(%w+)$")
     local a, b = n36(a36), n36(b36s)
-    if a and b and a < now + PAUSE_AHEAD_MAX and (b == 0 or b >= a) then
-      local w = byStart[a]
-      if not w then
+    if not whole(a, 1, MAX_WIRE_NUMBER) or not whole(b, 0, MAX_WIRE_NUMBER)
+      or a >= now + PAUSE_AHEAD_MAX or (b ~= 0 and b < a) or incomingStarts[a] then return end
+    incomingStarts[a] = true
+    incoming[#incoming + 1] = { a, b }
+    if #incoming > PAUSES_SENT then return end
+    if not byStart[a] then additions = additions + 1 end
+  end
+  if #list < MAX_PAUSES and #list + additions > MAX_PAUSES then return end
+  if #list >= MAX_PAUSES and additions > 0 then return end
+  for _, incomingPause in ipairs(incoming) do
+    local a, b = incomingPause[1], incomingPause[2]
+    local w = byStart[a]
+    if not w then
+      if currentPauseTransition(link, a, now) and (b == 0 or currentPauseTransition(link, b, now)) then
         w = { a = a, b = b ~= 0 and b or nil }
         list[#list + 1], byStart[a], grew = w, w, true
-      elseif b ~= 0 and (not w.b or b < w.b) then
-        w.b, grew = b, true
       end
+    elseif b ~= 0 and not w.b and b < now + PAUSE_AHEAD_MAX then
+      -- A partner may have resumed while we were offline. Close the known
+      -- open pause on receipt without changing previously settled history.
+      w.b, grew = currentPauseTransition(link, b, now) and b or now, true
     end
   end
   if grew then
@@ -275,12 +418,15 @@ function P:InPause(t)
 end
 
 function P:Pause()
-  local link = self:Link()
-  if not link or link.state ~= "linked" then return false, "You aren't linked with anyone." end
+  local link = self:AuthorizedLink()
+  if not link then return false, "You aren't linked with an available guildmate." end
   local open = self:Paused()
   if open then return false, ("Already paused from %s. /goon partner resume counts trades again."):format(date("%H:%M", open.a)) end
   local a = time()
   local list = pauses(link)
+  if #list >= MAX_PAUSES then
+    return false, "The saved pause history is full, so another pause cannot be started."
+  end
   list[#list + 1] = { a = a }
   self:SendPauses()
   changed()
@@ -288,8 +434,8 @@ function P:Pause()
 end
 
 function P:Resume()
-  local link = self:Link()
-  if not link or link.state ~= "linked" then return false, "You aren't linked with anyone." end
+  local link = self:AuthorizedLink()
+  if not link then return false, "You aren't linked with an available guildmate." end
   local now, any, began = time(), false, false
   for _, w in ipairs(pauses(link)) do
     if not w.b then
@@ -326,27 +472,35 @@ local function onCheck(body)
   local epoch, a, b = body:match("^(%w+):(%w+):(%w+)$")
   local have, t = n36(a), n36(b)
   local d = FI.Ledger:Data()
-  if not epoch or not have or not t or have <= 0 or epoch ~= d.pairEpoch or have > (d.pairSeq or 0) then return end
+  if not epoch or #epoch > 64 or not whole(have, 1, MAX_SEQUENCE)
+    or not whole(t, 1, MAX_WIRE_NUMBER) or epoch ~= d.pairEpoch
+    or have > (d.pairSeq or 0) then return end
+  local now = GetTime()
+  if P.lastEpochReset and now - P.lastEpochReset < 300 then return end
   for _, e in ipairs(d.entries) do
     if e.sn == have then
       if math.floor(e.t or 0) == t then return end
       break
     end
   end
+  P.lastEpochReset = now
   newEpoch(d)
 end
 
 local function onHello(body)
   local epoch, have, reply = body:match("^(%w+):(%w+):([01])$")
-  if not epoch then return end
+  local from = n36(have)
+  if not epoch or #epoch > 64 or not whole(from, 0, MAX_SEQUENCE) then return end
   local d = FI.Ledger:Data()
-  local from = n36(have) or 0
   if epoch ~= d.pairEpoch then
     from = 0
   elseif from > (d.pairSeq or 0) then
     -- they hold more of this ledger than exists: ours was restored from an older
     -- copy. A new name makes them drop what they hold and take it all again.
     -- (Checked before new trades get numbers, or they'd hide the gap.)
+    local now = GetTime()
+    if P.lastEpochReset and now - P.lastEpochReset < 300 then return end
+    P.lastEpochReset = now
     newEpoch(d)
     from = 0
   end
@@ -361,33 +515,60 @@ local function onStart(link, body)
   P.session = nil
   local epoch, a, b, c = body:match("^(%w+):(%w+):(%w+):(%w+)$")
   local from, through, count = n36(a), n36(b), n36(c)
-  if not epoch or not from or not through or not count or through < from then return end
+  local now = GetTime()
+  if P.blockedUntil and now < P.blockedUntil then return end
+  if not epoch or #epoch > 64 or not whole(from, 0, MAX_SEQUENCE)
+    or not whole(through, from, MAX_SEQUENCE) or not whole(count, 0, CHUNK)
+    or through - from < count then return end
   local fresh = epoch ~= link.epoch
   -- a ledger we don't hold must start at the beginning; one we do hold must carry on
   -- from where we are (or before: trades we already have are skipped)
   if fresh and from ~= 0 then return resync() end
   if not fresh and from > (link.have or 0) then return resync() end
-  P.session = { epoch = epoch, through = through, count = count, got = {}, seen = 0, fresh = fresh }
+  P.session = {
+    epoch = epoch, from = from, through = through, count = count,
+    got = {}, seen = 0, fresh = fresh, bytes = #body, messages = 0,
+    expires = now + TRANSFER_TTL,
+  }
+end
+
+local function rejectTransfer()
+  P.session = nil
+  P.blockedUntil = GetTime() + 20
+  P.resyncAt = P.blockedUntil
 end
 
 local function onBatch(body)
   local s = P.session
   if not s then return end
+  if GetTime() > s.expires or body == "" or body:sub(1, 1) == ";"
+    or body:sub(-1) == ";" or body:find(";;", 1, true) then return rejectTransfer() end
+  s.bytes = s.bytes + #body
+  s.messages = s.messages + 1
+  if s.bytes > MAX_TRANSFER_BYTES or s.messages > MAX_TRANSFER_MESSAGES then return rejectTransfer() end
   for text in body:gmatch("[^;]+") do
-    s.seen = s.seen + 1
     local e = decode(text)
-    if e then s.got[#s.got + 1] = e end
+    local previous = s.seen > 0 and s.got[s.seen].sn or s.from
+    if not e or s.seen >= s.count or e.sn <= previous or e.sn > s.through then
+      return rejectTransfer()
+    end
+    s.seen = s.seen + 1
+    s.got[#s.got + 1] = e
   end
 end
 
 local function onEnd(link, body)
   local s = P.session
   P.session = nil
-  if not s or n36(body) ~= s.through then return end
-  if s.seen ~= s.count then return resync() end -- a message went missing: ask again
+  if not s or GetTime() > s.expires or n36(body) ~= s.through then return end
+  if s.seen ~= s.count or #s.got ~= s.count then return resync() end -- a message went missing: ask again
+  local have, added = s.fresh and 0 or (link.have or 0), 0
+  for _, e in ipairs(s.got) do if e.sn > have then added = added + 1 end end
+  local retained = s.fresh and 0 or #(link.entries or {})
+  if retained + added > MAX_RETAINED_ENTRIES then return end
   if s.fresh then link.entries, link.have, link.epoch = {}, 0, s.epoch end
   link.entries = link.entries or {}
-  local have, added = link.have or 0, 0
+  have, added = link.have or 0, 0
   for _, e in ipairs(s.got) do
     if e.sn > have and e.sn <= s.through then
       link.entries[#link.entries + 1] = { sn = e.sn, t = e.t, k = e.k, i = e.i, q = e.q, g = e.g, f = e.f }
@@ -397,71 +578,83 @@ local function onEnd(link, body)
   link.have = math.max(have, s.through)
   link.synced = time()
   changed(added)
+  if s.count > 0 then P:Hello(false) end
 end
+
+local transferGuard = CreateFrame("Frame")
+transferGuard.acc = 0
+transferGuard:SetScript("OnUpdate", function(self, elapsed)
+  self.acc = self.acc + elapsed
+  if self.acc < 5 then return end
+  self.acc = 0
+  if P.session and GetTime() > P.session.expires then P.session = nil; resync() end
+  if P.blockedUntil and GetTime() >= P.blockedUntil then
+    P.blockedUntil = nil
+    if P.resyncAt then P.resyncAt = nil; resync() end
+  end
+end)
 
 -- ---------------------------------------------------------------------------
 -- Linking up
 -- ---------------------------------------------------------------------------
-local function inGuild(who)
-  -- (before the game has given us the roster nobody can be checked: let them through,
-  -- an invite still needs your own yes)
-  if (GetNumGuildMembers and GetNumGuildMembers() or 0) == 0 then return true end
-  return Y:GuildMember(who) ~= nil
-end
-
-local function onInvite(data, who)
-  if not inGuild(who) then return end
+local function onInvite(data, who, id, nonce)
+  if not validNonce(nonce) then return end
   local link = data.link
-  if link and same(who, link.name) then
+  if link and link.id == id and (link.state == "invited" or link.state == "linked") then
     -- we already said yes to them (their side started over), or we asked them and
     -- our questions crossed: either way it's a yes
     local was = link.state
-    link.state = "linked"
+    link.name, link.state = who, "linked"
     if was ~= "linked" then link.at = time() end
-    whisper("A" .. PROTO, link.name, "pair", true)
+    whisper("A" .. LINK_PROTO .. ":" .. nonce, link.name, "pair", true)
     if was ~= "linked" then FI:Print("%s and you are now linked: your AH purchases and sales show on each other's Ledger tab.", link.name) end
     return changed()
   end
-  local before = data.invites[who]
-  data.invites[who] = time()
-  if not before or time() - before > 60 then
+  local before = data.invites[id]
+  data.invites[id] = { name = who, id = id, nonce = nonce, at = time() }
+  if type(before) ~= "table" or time() - (before.at or 0) > 60 then
     FI:Print("%s wants to link ledgers with you: you'd both see each other's AH purchases and sales. Accept on the Ledger tab or with /goon partner accept (decline: /goon partner decline).", who)
   end
   changed()
 end
 
-local function onAccept(data, who)
+local function onAccept(data, who, id, nonce)
   local link = data.link
-  if link and same(who, link.name) then
+  if link and link.id == id and link.nonce == nonce and validNonce(nonce) then
     if link.state == "invited" then
-      link.state, link.at = "linked", time()
+      link.name, link.state, link.at = who, "linked", time()
+      link.relink = nil
       FI:Print("%s accepted: you're linked. Your AH purchases and sales now show on each other's Ledger tab.", link.name)
       changed()
     end
+    if link.state ~= "linked" then return end
+    link.nonce = nil
     return P:Hello(true)
   end
-  -- a yes to a question we've taken back
-  whisper("U" .. PROTO, who, "pair", true)
 end
 
-local function onDecline(data, who)
+local function onDecline(data, who, id, nonce)
   local link = data.link
-  if link and link.state == "invited" and same(who, link.name) then
-    data.link = nil
+  if link and link.state == "invited" and link.id == id and link.nonce == nonce and validNonce(nonce) then
+    if link.relink then
+      link.state, link.nonce, link.relink = "suspended", nil, nil
+    else
+      data.link = nil
+    end
     FI:Print("%s declined to link ledgers.", link.name)
     return changed()
   end
-  for n in pairs(data.invites) do
-    if same(n, who) then data.invites[n] = nil; changed() end
+  local invite = data.invites[id]
+  if type(invite) == "table" and invite.nonce == nonce then
+    data.invites[id] = nil
+    changed()
   end
 end
 
-local function onUnlink(data, who)
+local function onUnlink(data, who, id)
   local link = data.link
-  for n in pairs(data.invites) do
-    if same(n, who) then data.invites[n] = nil end
-  end
-  if not link or not same(who, link.name) then return end
+  data.invites[id] = nil
+  if not link or link.id ~= id then return end
   data.link = nil
   P.session, P.sentThrough = nil, nil
   Y:DropTagged("ledger")
@@ -474,28 +667,30 @@ end
 local unlinkTold = {}
 FI:On("CHAT_MSG_ADDON", function(_, prefix, text, channel, from)
   if prefix ~= PREFIX or channel ~= "WHISPER" or type(text) ~= "string" or text == "" or not P.ready then return end
-  local who = short(from)
-  if not who or who == me() then return end
+  local who, _, id, rosterAvailable = guildIdentity(from, true)
+  if not rosterAvailable or not who or not id then return end
+  local _, _, myId = guildIdentity(me(), false)
+  if id == myId then return end
   local kind, rest = text:sub(1, 1), text:sub(2)
   local data = P:Data()
+  if data.link and data.link.state == "linked" then P:ValidateLink() end
   local link = data.link
-  local partner = link ~= nil and same(who, link.name)
+  local partner = link ~= nil and link.id == id
   if partner then
     Y:Heard(who)
     Y:Heard(link.name)
   end
   if kind == "B" then
-    if partner and link.state == "linked" then onBatch(rest) end
+    if partner and link.state == "linked" and P:ValidateLink() then onBatch(rest) end
     return
   end
   local proto, body = rest:match("^(%d+):?(.*)$")
-  if proto ~= PROTO then return end
-  if kind == "I" then onInvite(data, who)
-  elseif kind == "A" then onAccept(data, who)
-  elseif kind == "D" then onDecline(data, who)
-  elseif kind == "U" then onUnlink(data, who)
-  elseif kind == "H" or kind == "S" or kind == "E" or kind == "W" or kind == "C" then
-    if partner and link.state == "linked" then
+  if kind == "I" and proto == LINK_PROTO then onInvite(data, who, id, body)
+  elseif kind == "A" and proto == LINK_PROTO then onAccept(data, who, id, body)
+  elseif kind == "D" and proto == LINK_PROTO then onDecline(data, who, id, body)
+  elseif kind == "U" and proto == PROTO then onUnlink(data, who, id)
+  elseif proto == PROTO and (kind == "H" or kind == "S" or kind == "E" or kind == "W" or kind == "C") then
+    if partner and link.state == "linked" and P:ValidateLink() then
       if kind == "H" then onHello(body)
       elseif kind == "C" then onCheck(body)
       elseif kind == "S" then onStart(link, body)
@@ -505,8 +700,8 @@ FI:On("CHAT_MSG_ADDON", function(_, prefix, text, channel, from)
       -- they still think we're linked (we unlinked while they were away): tell them,
       -- once a minute at most
       local now = GetTime()
-      if not unlinkTold[who] or now - unlinkTold[who] > 60 then
-        unlinkTold[who] = now
+      if not unlinkTold[id] or now - unlinkTold[id] > 60 then
+        unlinkTold[id] = now
         whisper("U" .. PROTO, who, "pair", true)
       end
     end
@@ -523,51 +718,86 @@ function P:Invite(name)
   if link and link.state == "linked" then
     return false, ("You're already linked with %s. Unlink first: /goon partner unlink"):format(link.name)
   end
-  local member, online = Y:GuildMember(name)
+  local member, online, id, rosterAvailable = guildIdentity(name, false)
+  if not rosterAvailable then
+    return false, "Your guild roster is still loading. Try again in a few seconds."
+  end
   if not member then
-    if Y.RefreshRoster then Y.RefreshRoster() end
+    requestRoster()
     return false, ("%s isn't in your guild's roster. Check the spelling, or try again in a few seconds if you've just logged in."):format(name)
   end
-  if member == me() then return false, "That's you. Name the guildmate you trade with." end
+  local _, _, myId = guildIdentity(me(), false)
+  if id == myId then return false, "That's you. Name the guildmate you trade with." end
   if not online then return false, ("%s is offline. They have to be online to accept."):format(member) end
   -- they asked us already: this is the yes
-  local asker = self:Asker(member)
-  if asker then return self:Accept(asker) end
-  if link and not same(link.name, member) then whisper("D" .. PROTO, link.name, "pair", true) end
-  data.link = { name = member, state = "invited", at = time() }
-  whisper("I" .. PROTO, member, "pair", true)
+  local _, invite = findInvite(data, id)
+  if invite then return self:Accept(invite.name) end
+  if link and link.state == "suspended" and not link.id and same(link.name, member) then
+    link.name, link.id = member, id
+  end
+  if link and link.state == "suspended" and link.id ~= id then
+    return false, ("Your saved link with %s is suspended. Unlink it before choosing someone else."):format(link.name)
+  end
+  if link and link.state == "invited" and link.id == id and validNonce(link.nonce) then
+    return false, ("You're already waiting for %s to accept."):format(link.name)
+  end
+  if link and link.state == "invited" and link.id and link.id ~= id and validNonce(link.nonce) then
+    whisper("D" .. LINK_PROTO .. ":" .. link.nonce, link.name, "pair", true)
+  end
+  local relink = link and link.state == "suspended" and link.id == id
+  if not relink then link = {} end
+  link.name, link.id, link.state, link.at = member, id, "invited", time()
+  link.nonce, link.relink = newNonce(), relink or nil
+  data.link = link
+  if not whisper("I" .. LINK_PROTO .. ":" .. link.nonce, member, "pair", true) then
+    if relink then link.state, link.nonce, link.relink = "suspended", nil, nil else data.link = nil end
+    return false, "Your guild roster changed before the invitation could be sent. Try again."
+  end
   changed()
   return true, ("Asked %s to link ledgers. It starts when they accept (they need Goonberg %s or newer)."):format(member, self.MIN_VERSION)
 end
 
 function P:Accept(name)
   local data = self:Data()
-  local who = self:Asker(name)
-  if not who then return false, "Nobody has asked to link ledgers with you." end
+  local key, invite = findInvite(data, name)
+  if not invite then return false, "Nobody has asked to link ledgers with you." end
   if not self:Ready() then return false, "Linking ledgers needs a guild: your partner has to be a guildmate." end
+  local who, _, id, rosterAvailable = guildIdentity(invite.id, true)
+  if not rosterAvailable then return false, "Your guild roster is still loading. Try again in a few seconds." end
+  if not who or id ~= invite.id then
+    data.invites[key] = nil
+    changed()
+    return false, ("%s is no longer in your guild roster. They need to ask again after they return."):format(invite.name)
+  end
   local link = data.link
-  if link and not same(link.name, who) then
+  if link and link.id ~= id then
     if link.state == "linked" then
       return false, ("You're already linked with %s. Unlink first: /goon partner unlink"):format(link.name)
     end
-    whisper("D" .. PROTO, link.name, "pair", true) -- the question we had out to someone else
+    if link.state == "suspended" then
+      return false, ("Your saved link with %s is suspended. Unlink it before choosing someone else."):format(link.name)
+    end
+    if validNonce(link.nonce) then whisper("D" .. LINK_PROTO .. ":" .. link.nonce, link.name, "pair", true) end
   end
-  data.invites[who] = nil
-  data.link = { name = who, state = "linked", at = time() }
+  if not link or link.id ~= id then link = {} end
+  data.invites[key] = nil
+  link.name, link.id, link.state, link.at = who, id, "linked", time()
+  link.nonce, link.relink, link.suspended = nil, nil, nil
+  data.link = link
   self.session, self.sentThrough = nil, nil
-  whisper("A" .. PROTO, who, "pair", true)
+  whisper("A" .. LINK_PROTO .. ":" .. invite.nonce, who, "pair", true)
   changed()
   return true, ("Linked with %s. Your AH purchases and sales now show on each other's Ledger tab."):format(who)
 end
 
 function P:Decline(name)
   local data = self:Data()
-  local who = self:Asker(name)
-  if not who then return false, "Nobody has asked to link ledgers with you." end
-  data.invites[who] = nil
-  if self:Ready() then whisper("D" .. PROTO, who, "pair", true) end
+  local key, invite = findInvite(data, name)
+  if not invite then return false, "Nobody has asked to link ledgers with you." end
+  data.invites[key] = nil
+  if self:Ready() then whisper("D" .. LINK_PROTO .. ":" .. invite.nonce, invite.name, "pair", true) end
   changed()
-  return true, ("Declined %s."):format(who)
+  return true, ("Declined %s."):format(invite.name)
 end
 
 -- Ends the link, or takes back a question nobody answered yet
@@ -575,12 +805,25 @@ function P:Unlink()
   local data = self:Data()
   local link = data.link
   if not link then return false, "You aren't linked with anyone." end
-  if self:Ready() then whisper((link.state == "linked" and "U" or "D") .. PROTO, link.name, "pair", true) end
+  if self:Ready() then
+    if link.state == "invited" and validNonce(link.nonce) then
+      whisper("D" .. LINK_PROTO .. ":" .. link.nonce, link.name, "pair", true)
+    elseif link.state == "linked" or link.state == "suspended" then
+      whisper("U" .. PROTO, link.name, "pair", true)
+    end
+  end
   Y:DropTagged("ledger")
+  if link.state == "invited" and link.relink then
+    link.state, link.nonce, link.relink = "suspended", nil, nil
+    self.session, self.sentThrough = nil, nil
+    changed()
+    return true, ("Took back the new question to %s; the saved link remains suspended."):format(link.name)
+  end
   data.link = nil
   self.session, self.sentThrough = nil, nil
   changed()
-  if link.state ~= "linked" then return true, ("Took back your question to %s."):format(link.name) end
+  if link.state == "invited" then return true, ("Took back your question to %s."):format(link.name) end
+  if link.state == "suspended" then return true, ("Removed the suspended link with %s and its saved partner data."):format(link.name) end
   return true, ("Unlinked from %s: their trades are gone from your Ledger tab, and yours no longer go to them."):format(link.name)
 end
 
@@ -591,6 +834,47 @@ function P:SyncNow()
   self.lastSyncNow = now
   if not self:Hello(true) then return false, "Can't reach your guild right now." end
   return true, ("Asked %s for their newest trades and sent yours. It only works while you're both online."):format(self:Link().name)
+end
+
+-- Removes stale questions and stops active authorization as soon as a complete roster
+-- proves the peer is gone. Suspended links retain their entries and payment history,
+-- but this function never turns them back on automatically.
+function P:ValidateMemberships()
+  local data, altered = self:Data(), false
+  for key, invite in pairs(data.invites) do
+    if type(invite) ~= "table" or type(invite.id) ~= "string" or not validNonce(invite.nonce) then
+      data.invites[key], altered = nil, true
+    else
+      local member, _, id, available = guildIdentity(invite.id, true)
+      if available and (not member or id ~= invite.id) then
+        data.invites[key], altered = nil, true
+      elseif member and invite.name ~= member then
+        invite.name, altered = member, true
+      end
+    end
+  end
+
+  local link = data.link
+  if link and link.state == "linked" then
+    self:ValidateLink()
+  elseif link and link.state == "invited" then
+    if type(link.id) ~= "string" or not validNonce(link.nonce) then
+      data.link, altered = nil, true
+    else
+      local member, _, id, available = guildIdentity(link.id, true)
+      if available and (not member or id ~= link.id) then
+        if link.relink then
+          link.state, link.nonce, link.relink = "suspended", nil, nil
+        else
+          data.link = nil
+        end
+        altered = true
+      elseif member and link.name ~= member then
+        link.name, altered = member, true
+      end
+    end
+  end
+  if altered then changed() end
 end
 
 -- Your share of what the two of you make, in percent (the partner gets the rest).
@@ -847,6 +1131,8 @@ function P:Status()
     if open then
       FI:Print("%s from %s: later trades don't count until /goon partner resume.", time() < open.a and "Pausing" or "Paused", date("%b %d %H:%M", open.a))
     end
+  elseif link and link.state == "suspended" then
+    FI:Print("The ledger link with %s is suspended. Saved partner data remains, but sharing stays off until you link again and they accept.", link.name)
   elseif link then
     FI:Print("Waiting for %s to accept your question (asked %s). /goon partner unlink takes it back.", link.name, FI.Ago(link.at))
   else
@@ -894,17 +1180,42 @@ FI:On("PLAYER_LOGIN", function()
   if CI and CI.RegisterAddonMessagePrefix then CI.RegisterAddonMessagePrefix(PREFIX) end
   P.ready = true
   local data, now = P:Data(), time()
-  for who, t in pairs(data.invites) do
-    if now - t > INVITE_KEEP then data.invites[who] = nil end
+  for key, invite in pairs(data.invites) do
+    if type(invite) ~= "table" or type(invite.at) ~= "number" or now - invite.at > INVITE_KEEP then
+      data.invites[key] = nil
+    end
   end
+  P:ValidateMemberships()
   -- say hello once the guild roster is in: each side then sends what the other lacks
   C_Timer.After(22, function() P:Hello(true) end)
+end)
+
+FI:On("GUILD_ROSTER_UPDATE", function() P:ValidateMemberships() end)
+FI:On("PLAYER_GUILD_UPDATE", function(_, unit)
+  if unit and unit ~= "player" then return end
+  if IsInGuild() then return P:ValidateMemberships() end
+  local data, link = P:Data(), P:Link()
+  local altered, didSuspend = next(data.invites) ~= nil, false
+  data.invites = {}
+  if link and link.state == "linked" then
+    suspend(link)
+    didSuspend = true
+  elseif link and link.state == "invited" then
+    if link.relink then
+      link.state, link.nonce, link.relink = "suspended", nil, nil
+    else
+      data.link = nil
+    end
+    altered = true
+  end
+  if altered and not didSuspend then changed() end
 end)
 
 -- New trades (you opened a mailbox) go to a partner who's been heard from since login.
 -- If they've logged off meanwhile the whispers are dropped, and their next hello says
 -- where to pick up.
 FI:On("FI_LEDGER_CHANGED", function()
+  P.numberedData, P.numberedCount, P.numberedEntries = nil, nil, nil
   if not P.sentThrough or not P:Linked() then return end
   FI:Debounce("partnerSend", 8, function()
     if not P.sentThrough or not P:Linked() then return end
