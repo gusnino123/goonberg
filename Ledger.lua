@@ -68,86 +68,138 @@ end
 -- Identical mails sent together (someone buying three of your identical stacks) are
 -- counted by how many there are.
 local SAME_MAIL = 180 -- seconds: the same mail's send time, worked out on two reads, can drift a little
-function L:ReadInbox()
-  if not GetInboxNumItems or not GetInboxInvoiceInfo then return end
-  local d = self:Data()
-  local now = time()
-  local n = GetInboxNumItems() or 0
-  local found = {}
-  for i = 1, n do
-    local invoiceType, itemName, _, bid, _, deposit, consignment, _, _, _, count = GetInboxInvoiceInfo(i)
-    if (invoiceType == "seller" or invoiceType == "buyer") and itemName then
-      local _, _, _, _, _, _, daysLeft = GetInboxHeaderInfo(i)
-      local qty, known = invoiceCount(i, invoiceType, count)
-      local key = table.concat({ invoiceType, itemName, bid or 0, consignment or 0, qty }, "|")
-      local sent = now - math.max(0, MAIL_DAYS - (daysLeft or MAIL_DAYS)) * DAY
-      local list = found[key]
-      if not list then list = {}; found[key] = list end
-      -- mails of the same kind sent together form one group
-      local grp
-      for _, g in ipairs(list) do if math.abs(g.t - sent) <= SAME_MAIL then grp = g end end
-      if not grp then
-        grp = { t = sent, n = 0, inv = { invoiceType, itemName, bid or 0, consignment or 0, qty, known, deposit or 0 } }
-        list[#list + 1] = grp
-      end
-      grp.n = grp.n + 1
-    end
+local function near(groups, sent)
+  for _, group in ipairs(groups or {}) do
+    if math.abs(group.t - sent) <= SAME_MAIL then return group end
   end
-  if n == 0 then return end -- nothing loaded (yet): never a reason to change anything
+end
 
-  d.seen = d.seen or {}
-  -- moving from the old way of remembering mail: what it had counted is counted
-  local old = d.inbox
-  local added = 0
-  for key, groups in pairs(found) do
+local function mailKey(kind, item, gross, fee)
+  return table.concat({kind, item, gross, fee}, "|")
+end
+
+-- Keep the saved quantity buckets compatible with older ledgers and market merges.
+local function bucket(d, group, qty)
+  local rec = group.saved[qty]
+  if not rec then
+    local key = group.key .. "|" .. qty
     local seen = d.seen[key] or {}
     d.seen[key] = seen
-    for _, g in ipairs(groups) do
-      local rec
-      for _, r in ipairs(seen) do if math.abs(r.t - g.t) <= SAME_MAIL then rec = r end end
-      if not rec then
-        rec = { t = g.t, n = 0 }
-        seen[#seen + 1] = rec
-        if old then
-          -- counted before this version (under its old key): don't add it again, but
-          -- fix the quantity those entries were saved with
-          local inv = g.inv
-          local oldKey
-          for k in pairs(old) do
-            local t, item, _, bid, _, cut = k:match("^([^|]*)|(.-)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
-            if t == inv[1] and item == inv[2] and tonumber(bid) == inv[3] and tonumber(cut) == inv[4] then oldKey = k end
-          end
-          if oldKey and (old[oldKey] or 0) > 0 then
-            local take = math.min(g.n, old[oldKey])
-            old[oldKey] = old[oldKey] - take
-            rec.n = take
-            self:RepairQuantity(inv, take)
-          end
-        end
+    rec = {t = group.t, n = 0}
+    seen[#seen + 1] = rec
+    group.saved[qty] = rec
+  end
+  return rec
+end
+
+local function book(d, group, qty, count, guessed)
+  if count <= 0 then return end
+  local rec = bucket(d, group, qty)
+  rec.n = rec.n + count
+  -- Pre-0.25 mail was counted under a different key and often lacked the quantity.
+  for key, oldCount in pairs(d.inbox or {}) do
+    local kind, item, _, gross, _, fee = key:match("^([^|]*)|(.-)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+    if kind == group.kind and item == group.item and tonumber(gross) == group.gross and tonumber(fee) == group.fee then
+      local take = math.min(count, oldCount)
+      L:RepairQuantity({kind, item, group.gross, group.fee, qty}, take)
+      count, d.inbox[key] = count - take, oldCount - take
+    end
+  end
+  local sale = group.kind == "seller"
+  for _ = 1, count do
+    add(d, group.t, sale and "sale" or "buy", group.item, qty, group.gross, sale and group.fee or 0)
+    if guessed then d.entries[#d.entries].qGuess = true end
+  end
+end
+
+local function reconcile(d, g)
+  local changed = false
+  -- Match confirmed singletons first. Previously unknown quantities share the
+  -- saved singleton bucket but can still be upgraded to any confirmed quantity.
+  local function confirm(qty, count)
+    local rec = bucket(d, g, qty)
+    local known = rec.n
+    if qty == 1 then known = known - #g.guesses end
+    local missing = count - known
+    while missing > 0 and #g.guesses > 0 do
+      local e = table.remove(g.guesses)
+      e.q, e.qGuess = qty, nil
+      if e.sn then d.pairEpoch = nil end -- resend corrected entries to a linked partner
+      if qty ~= 1 then
+        g.saved[1].n = g.saved[1].n - 1
+        rec.n = rec.n + 1
       end
-      if g.n > rec.n then
-        local inv = g.inv
-        for _ = 1, g.n - rec.n do
-          if inv[1] == "seller" then
-            add(d, g.t, "sale", inv[2], inv[5], inv[3], inv[4])
-          else
-            add(d, g.t, "buy", inv[2], inv[5], inv[3], 0)
-          end
-          if not inv[6] then d.entries[#d.entries].qGuess = true end
-          added = added + 1
-        end
-        rec.n = g.n
+      missing, changed = missing - 1, true
+    end
+    if missing > 0 then book(d, g, qty, missing); changed = true end
+  end
+  if g.known[1] then confirm(1, g.known[1]) end
+  for qty, count in pairs(g.known) do
+    if qty ~= 1 then confirm(qty, count) end
+  end
+  -- An unreadable attachment can be any previously counted mail in this group.
+  local booked = 0
+  for _, rec in pairs(g.saved) do booked = booked + rec.n end
+  if g.total > booked then book(d, g, 1, g.total - booked, true); changed = true end
+  return changed
+end
+
+function L:ReadInbox()
+  if not GetInboxNumItems or not GetInboxInvoiceInfo then return end
+  local n = GetInboxNumItems() or 0
+  if n == 0 then return end
+  local d, now, found = self:Data(), time(), {}
+  for i = 1, n do
+    local kind, item, _, bid, _, _, cut, _, _, _, count = GetInboxInvoiceInfo(i)
+    if (kind == "seller" or kind == "buyer") and item then
+      local _, _, _, _, _, _, daysLeft = GetInboxHeaderInfo(i)
+      local sent = now - math.max(0, MAIL_DAYS - (daysLeft or MAIL_DAYS)) * DAY
+      local key = mailKey(kind, item, bid or 0, cut or 0)
+      local groups = found[key] or {}
+      found[key] = groups
+      local g = near(groups, sent)
+      if not g then
+        g = {key=key, kind=kind, item=item, gross=bid or 0, fee=cut or 0, t=sent,
+          known={}, saved={}, guesses={}, total=0}
+        groups[#groups + 1] = g
+      end
+      local qty, known = invoiceCount(i, kind, count)
+      if known then g.known[qty] = (g.known[qty] or 0) + 1 end
+      g.total = g.total + 1
+    end
+  end
+  d.seen = d.seen or {}
+  for key, recs in pairs(d.seen) do
+    local base, qty = key:match("^(.*)|(%d+)$")
+    if found[base] then
+      for _, rec in ipairs(recs) do
+        local g = near(found[base], rec.t)
+        if g then g.saved[tonumber(qty)] = rec end
       end
     end
   end
-  if old then d.inbox = nil end
+  -- Resolve guesses from saved entries too, even after a reload or market merge.
+  for _, e in ipairs(d.entries) do
+    if e.qGuess then
+      local kind = e.k == "sale" and "seller" or "buyer"
+      local g = near(found[mailKey(kind, e.i, e.g, e.f)], e.t)
+      if g and g.saved[1] and #g.guesses < g.saved[1].n then g.guesses[#g.guesses + 1] = e end
+    end
+  end
+  local changed = false
+  for _, groups in pairs(found) do
+    for _, g in ipairs(groups) do
+      if reconcile(d, g) then changed = true end
+    end
+  end
+  if next(found) then d.inbox = nil end
   -- forget mail long gone (AH mail lasts 30 days)
   for key, seen in pairs(d.seen) do
     for i = #seen, 1, -1 do if now - seen[i].t > (MAIL_DAYS + 2) * DAY then table.remove(seen, i) end end
     if #seen == 0 then d.seen[key] = nil end
   end
   d.lastInbox = now
-  if added > 0 then FI:Fire("FI_LEDGER_CHANGED") end
+  if changed then FI:Fire("FI_LEDGER_CHANGED") end
 end
 
 -- Entries saved before 0.25 have the wrong quantity (they read the wrong invoice field).
