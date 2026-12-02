@@ -1,6 +1,6 @@
 # Goonberg Terminal
 
-## Unreleased
+## 0.54.0 - Draw on the chart, harder to fool (part two)
 
 - **Draw on the chart:** a **Draw** toggle on the chart's toolbar. Drag to draw trend lines (Shift extends them right), each with its % change. Right-click deletes one, Shift-right-click clears them. Saved per item.
 
