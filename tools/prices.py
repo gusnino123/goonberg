@@ -140,18 +140,22 @@ def same_ruleset(x, ruleset):
 # --- one snapshot ------------------------------------------------------------------
 def market_price(units):
     """units: [(unit price, quantity)]. The addon's own rule (History.MarketPrice): the
-    average unit price of the cheapest 15% of units, at least one."""
+    average of the cheapest 15% of units, stopping at a price jump over 1.5x."""
     units.sort()
     total = sum(q for _, q in units)
     want = max(1, math.ceil(total * 0.15))
     got = s = 0
+    previous = None
     for p, q in units:
+        if previous is not None and p > previous * 1.5:
+            break
+        previous = p
         take = min(q, want - got)
         s += p * take
         got += take
         if got >= want:
             break
-    return int(s / got + 0.5), total
+    return int(s / got + 0.5) if got else 0, total
 
 
 def add_listings(listings, units):
@@ -161,7 +165,7 @@ def add_listings(listings, units):
         qty = a.get("quantity") or 1
         unit = a.get("unit_price") or (a.get("buyout") or 0) / qty  # a bid-only auction has no price
         if item and qty > 0 and unit > 0:
-            units.setdefault(int(item), []).append((unit, qty))
+            units.setdefault(int(item), []).append((math.floor(unit + 0.5), qty))
 
 
 def snapshot(region, hid, token, since):
