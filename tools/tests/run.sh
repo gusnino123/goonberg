@@ -7,4 +7,7 @@ for test in tools/tests/test_*.lua; do
   echo "$test"
   "$LUA" "$test"
 done
-python3 -B -m unittest discover -s tools/tests -p 'test_*.py' -v
+python_tests=(tools/tests/test_*.py)
+if (( ${#python_tests[@]} )); then
+  python3 -B -m unittest discover -s tools/tests -p 'test_*.py' -v
+fi
