@@ -248,23 +248,49 @@ end
 -- item's vendor price (the game prices deposits from it), the median over every auction
 -- of yours whose deposit we saw. nil until you've posted something with us watching.
 -- The deposit comes back when it sells; it's lost if it expires.
-function A:DepositEach(itemID, market)
+local depositRates, missingVendor = {}, {}
+local rateSource
+local function clearRates()
+  depositRates, missingVendor = {}, {}
+end
+FI:On("FI_AUCTIONS_CHANGED", clearRates)
+FI:On("GET_ITEM_INFO_RECEIVED", function(_, id, success)
+  if success ~= false and missingVendor[id] then clearRates() end
+end)
+
+local function depositRate(auctions, market)
   local ratios = {}
-  market = market or FI.market
-  for _, d in pairs(FI:Market("home").auctions or {}) do
+  for _, d in pairs(auctions or {}) do
     local list = type(d) == "table" and d.lists and d.lists[market]
     for _, e in ipairs(type(list) == "table" and list or {}) do
       if type(e) == "table" and e.dep and e.dep > 0 and e.id and e.q and e.q > 0 then
         local v = select(11, FI.GetItemInfo(e.id))
-        if v and v > 0 then ratios[#ratios + 1] = e.dep / (v * e.q) end
+        if not v then missingVendor[e.id] = true
+        elseif v > 0 then ratios[#ratios + 1] = e.dep / (v * e.q) end
       end
     end
   end
-  if #ratios == 0 then return nil end
+  if #ratios == 0 then return false end
   table.sort(ratios)
+  return ratios[math.floor((#ratios + 1) / 2)]
+end
+
+function A:DepositEach(itemID, market)
+  local auctions = FI:Market("home").auctions
+  if rateSource ~= auctions then
+    clearRates()
+    rateSource = auctions
+  end
+  market = market or FI.marketOverride or FI.market or "home"
+  local rate = depositRates[market]
+  if rate == nil then
+    rate = depositRate(auctions, market)
+    depositRates[market] = rate
+  end
+  if not rate then return nil end
   local v = select(11, FI.GetItemInfo(itemID))
   if not v or v <= 0 then return 0 end
-  return math.floor(v * ratios[math.floor((#ratios + 1) / 2)] + 0.5)
+  return math.floor(v * rate + 0.5)
 end
 
 -- the deposit noted for a newly seen auction, if we posted it moments ago
