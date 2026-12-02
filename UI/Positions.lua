@@ -293,7 +293,7 @@ end
 
 function V:Refresh()
   if not self.frame then return end
-  self.footer:SetText("Click a position to see each step. Units are matched oldest first. Worth is the market price less the " .. FI:CutText() .. " AH cut.")
+  self.footer:SetText("Click a position to see each step. Units are matched oldest first. A position closes when all its units are gone. Worth is the market price less the " .. FI:CutText() .. " AH cut.")
   local P = FI.PnLTab
   self.periodChoice:Select(P.period)
   -- (reused until trades, prices or the period change, so expanding and sorting are instant)

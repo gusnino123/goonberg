@@ -11,6 +11,7 @@ fi.Ledger.PriceByName = function() return 10000 end
 for _, sample in ipairs({{"home",9500},{"neutral",8500},{"home",9500}}) do
   fi.market = sample[1]
   local p = fi.Ledger:Positions(0)[1]
+  assert(p.openUnits == 1 and p.openCost == 5000, "value the remaining inventory only")
   assert(p.openValue == sample[2], "wrong net liquidation estimate on " .. fi.market)
   assert(p.unrealized == sample[2]-5000 and p.proceeds == 9500, "realized proceeds use the actual invoice")
 end
