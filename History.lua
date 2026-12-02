@@ -41,14 +41,14 @@ H.DAY = DAY
 -- see everything), not sales: counted, they made "sold" two to four times too high.
 -- What's left still counts listings cancelled or expired as sold: it's an upper bound.
 local REBOUND_WITHIN, REBOUND_SHARE = 3 * 3600, 0.9
-function H.SoldAt(h, i)
+function H.SoldAt(h, i, asOf)
   local s = h[i + 3]
   if not s or s <= 0 then return 0 end
   -- the quantity before the dip, from the drop itself (points merged in later, like
   -- the shared history's daily ones, may sit between the two scans)
   local before = h[i + 2] + s
   local j = i + STRIDE
-  while h[j] and h[j] - h[i] <= REBOUND_WITHIN do
+  while h[j] and h[j] - h[i] <= REBOUND_WITHIN and (not asOf or h[j] <= asOf) do
     if h[j + 2] >= before * REBOUND_SHARE then return 0 end
     j = j + STRIDE
   end
@@ -61,7 +61,7 @@ end
 -- 14-day market value up, turning ordinary listings into fake deals (1 item in 6 had
 -- one). History readers skip these prices; what's listed now is never skipped.
 local SPIKE, SPIKE_QTY, SPIKE_NEAR = 4, 3, 2 * DAY
-function H.Spike(h, i)
+function H.Spike(h, i, asOf)
   local m, q = h[i + 1], h[i + 2]
   if m <= 0 or q > SPIKE_QTY then return false end
   local before, after
@@ -71,7 +71,7 @@ function H.Spike(h, i)
     j = j - STRIDE
   end
   j = i + STRIDE
-  while h[j] and h[j] - h[i] <= SPIKE_NEAR do
+  while h[j] and h[j] - h[i] <= SPIKE_NEAR and (not asOf or h[j] <= asOf) do
     if h[j + 1] > 0 then after = h[j + 1]; break end
     j = j + STRIDE
   end
@@ -363,18 +363,22 @@ end
 -- arrives; drawing then only picks the visible ones (see H.CandleRange).
 -- Each candle: { t, o, hi, lo, c, v } (open = previous close, like a stock chart).
 local seriesCache = setmetatable({}, { __mode = "k" })
-function H.CandleSeries(it, slot, tz)
+-- In a replay each candle only sees observations through its own close.
+function H.CandleSeries(it, slot, tz, asOf)
   local h = it.h or {}
   tz = tz or 0
   local sig = #h .. ":" .. (h[#h - STRIDE + 1] or 0) .. ":" .. (h[#h - STRIDE + 2] or 0) .. ":" .. tz
   local byItem = seriesCache[it]
   if not byItem then byItem = {}; seriesCache[it] = byItem end
   local cached = byItem[slot]
-  if cached and cached.sig == sig then return cached.list end
+  if not asOf and cached and cached.sig == sig then return cached.list end
   local list, cur, prev, prevT = {}, nil, nil, nil
   for i = 1, #h, STRIDE do
-    local t, m, s = h[i], h[i + 1], H.SoldAt(h, i)
+    local t, m = h[i], h[i + 1]
+    if asOf and t > asOf then break end
     local b = math.floor((t + tz) / slot) * slot - tz
+    local close = asOf and math.min(asOf, b + slot - 1)
+    local s = H.SoldAt(h, i, close)
     if not cur or cur.t ~= b then
       if cur and cur.c then list[#list + 1] = cur; prev, prevT = cur.c, cur.t end
       cur = { t = b, v = 0 }
@@ -383,7 +387,7 @@ function H.CandleSeries(it, slot, tz)
       if prev and b - prevT <= slot then cur.o, cur.hi, cur.lo, cur.c = prev, prev, prev, nil end
     end
     cur.v = cur.v + (s or 0)
-    if m > 0 and not H.Spike(h, i) then
+    if m > 0 and not H.Spike(h, i, close) then
       if not cur.o then cur.o, cur.hi, cur.lo = m, m, m end
       cur.c = m
       if m > cur.hi then cur.hi = m end
@@ -393,7 +397,7 @@ function H.CandleSeries(it, slot, tz)
     end
   end
   if cur and cur.c then list[#list + 1] = cur end
-  byItem[slot] = { sig = sig, list = list }
+  if not asOf then byItem[slot] = { sig = sig, list = list } end
   return list
 end
 

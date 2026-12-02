@@ -12,6 +12,7 @@ local LB = {}
 FI.Lab = LB
 
 local DAY = 86400
+local FILTER_DAYS = 14
 local CUT = 0.05 -- the AH's cut: set for the market at the start of each test (FI:CutRate)
 LB.LOOKBACK = 60 * DAY   -- history used
 LB.MIN_DAYS = 7          -- an item needs this many days of prices to be tested
@@ -37,28 +38,30 @@ function LB:Series(itemID, now)
   now = now or time()
   local realm = FI:Realm()
   local raw = realm and realm.items[itemID]
-  local it = FI.Pack:Walk(realm, itemID, raw, now - self.LOOKBACK)
+  local from = now - self.LOOKBACK
+  local it = FI.Pack:Walk(realm, itemID, raw, from - FILTER_DAYS * DAY)
   if not it or not it.h then return nil end
   local tz = tzOffset(now)
-  local list = FI.History.CandleSeries(it, DAY, tz)
+  local list = FI.History.CandleSeries(it, DAY, tz, now)
   local s = { days = {}, price = {}, sold = {} }
-  local from = now - self.LOOKBACK
-  local all = {}
+  -- Compare with the previous fortnight. Keep rejected closes in the reference
+  -- history too, so a sustained change can establish a new normal price.
+  local closes = {}
   for _, c in ipairs(list) do
-    if c.t >= from and c.c and c.c > 0 then all[#all + 1] = c.c end
-  end
-  if #all == 0 then return s end
-  -- a day priced by one odd listing (3x or a third of the usual) would make a fake
-  -- "pattern": those days are left out
-  table.sort(all)
-  local med = all[math.floor((#all + 1) / 2)]
-  for _, c in ipairs(list) do
-    if c.t >= from and c.c and c.c > 0 and c.c <= med * 3 and c.c >= med / 3 then
-      local d = math.floor((c.t + tz) / DAY)
-      s.days[#s.days + 1] = d
-      s.price[d] = c.c
-      s.sold[d] = c.v
+    local d = math.floor((c.t + tz) / DAY)
+    if c.t >= from then
+      local prior = {}
+      for k = d - FILTER_DAYS, d - 1 do
+        if closes[k] then prior[#prior + 1] = closes[k] end
+      end
+      table.sort(prior)
+      local med = prior[math.floor((#prior + 1) / 2)]
+      if not med or (c.c <= med * 3 and c.c >= med / 3) then
+        s.days[#s.days + 1] = d
+        s.price[d], s.sold[d] = c.c, c.v
+      end
     end
+    closes[d] = c.c
   end
   return s
 end
