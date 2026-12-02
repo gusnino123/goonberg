@@ -398,7 +398,6 @@ end
 ---@field deLearned table<integer, boolean>? found out in game: true = can be disenchanted, false = can't
 ---@field deYields table<string, {n: integer, out: table<integer, {h: integer, q: integer}>}>?  your disenchants by table row (GT.DEBand.key): n done, and per material how often it came (h) and how many in all (q)
 ---@field loot table?                        Loot.lua
----@field importSeen table<string, integer>   Import.lua: newest Auctionator day imported per item (created by the first import)
 ---@field lastImport integer?
 ---@field lastScanRequest integer?
 ---@field indexVersion integer?
@@ -430,6 +429,7 @@ end
 
 ---One realm and faction's market.
 ---@class GT.Realm
+---@field importSeen table<string, integer>?  Newest Auctionator day imported per item on this market
 ---@field packHint boolean?     told once that the realm's kind isn't known
 ---@field claimHint boolean?    told once that its prices are set aside (Markets.lua)
 ---@field items table<integer, GT.Item>

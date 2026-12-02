@@ -392,7 +392,7 @@ function P.Clean(realm)
     if n == 0 and not it.seen then realm.items[id] = nil end
   end
   realm.marketBuilt, realm.seedBuilt = nil, nil
-  FI.db.importSeen = nil
+  realm.importSeen = nil
 end
 
 FI:On("PLAYER_LOGIN", function()
