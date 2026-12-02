@@ -59,15 +59,17 @@ function S:Start(manual)
 
   self.mode = mode
   self.requested = GetTime()
+  self.requestMarket = FI.ahMarket or FI.market or "home"
   setState("waiting")
   local ok, err
   if mode == "replicate" then
-    FI.db.lastScanRequest = time()
     ok, err = pcall(C_AuctionHouse.ReplicateItems)
+    if ok then FI.db.lastScanRequest = time() end
   else
     ok, err = pcall(QueryAuctionItems, "", nil, nil, 0, nil, nil, true, false, nil)
   end
   if not ok then
+    self.requestMarket = nil
     setState("idle")
     return FI:Print("The Auction House refused the scan request (%s).", tostring(err))
   end
@@ -284,12 +286,12 @@ worker:SetScript("OnUpdate", function()
   end
 end)
 
-local function begin(total)
+local function begin(total, market)
   S.total = total or 0
   S.done = 0
   S.acc, S.soon = {}, {}
   S.sacc, S.snames = {}, {}
-  S.market = FI.ahMarket or FI.market -- which auction house this scan belongs to
+  S.market = market
   setState("processing")
   if S.total == 0 then
     local ok, err = pcall(startFinish)
@@ -303,15 +305,19 @@ FI:On("REPLICATE_ITEM_LIST_UPDATE", function()
   -- an empty list is the AH still getting ready (a real AH always has auctions):
   -- keep waiting for the next update instead of recording "everything sold out"
   if total == 0 then return end
+  local market = FI.ahMarket or FI.market or "home"
   if S.state == "waiting" and S.mode == "replicate" then
-    begin(total)
+    if not FI.ahOpen or S.requestMarket ~= market then return end
+    begin(total, S.requestMarket)
   elseif S.state == "idle" and FI.ahOpen and time() - (FI.db.lastScanRequest or 0) < S.COOLDOWN
     and (FI.db.lastFullScan or 0) < (FI.db.lastScanRequest or 0) then
-    -- our own scan, arriving after we stopped waiting for it
+    -- A late result has no market on it. After a reload or a move we
+    -- cannot verify that the current AH is the one that supplied it.
+    if S.requestMarket ~= market then return end
     S.mode = "replicate"
     S.requested = GetTime()
     FI:Print("The scan arrived, reading it now.")
-    begin(total)
+    begin(total, S.requestMarket)
   elseif S.state == "idle" and FI.ahOpen and time() - (FI.db.lastFullScan or 0) > 600 then
     -- Another addon (e.g. Auctionator's Full Scan) asked for the full AH. Blizzard's
     -- 15-minute limit is shared, so read the same results instead of missing out.
@@ -319,7 +325,7 @@ FI:On("REPLICATE_ITEM_LIST_UPDATE", function()
     S.mode = "replicate"
     S.requested = GetTime()
     FI:Print("Reading the full scan another addon just requested.")
-    begin(total)
+    begin(total, market)
   end
 end)
 
@@ -327,7 +333,7 @@ FI:On("AUCTION_ITEM_LIST_UPDATE", function()
   if S.state == "waiting" and S.mode == "legacy" then
     -- With getAll, the "batch" is every auction on the AH
     local batch = GetNumAuctionItems("list")
-    begin(batch)
+    if S.requestMarket == (FI.ahMarket or FI.market or "home") then begin(batch, S.requestMarket) end
   end
 end)
 
