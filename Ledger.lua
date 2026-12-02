@@ -510,7 +510,7 @@ function L:Summary(since)
   -- root: the entry that started the position these units belong to. A craft, a
   -- disenchant or a sale that uses units from several positions joins them into one
   -- (like a stock position: it stays one position until you're flat).
-  local lots = {}
+  local lots, heads = {}, {}
   local parent = {}
   local function find(x)
     while parent[x] and parent[x] ~= x do x = parent[x] end
@@ -537,8 +537,9 @@ function L:Summary(since)
   local function take(name, need)
     local r = { cost = 0, got = 0, own = 0, dealGot = 0, dealCost = 0, craftGot = 0, craftCost = 0, roots = {} }
     local queue = lots[name]
-    while need > 0 and queue and queue[1] do
-      local lot = queue[1]
+    local head = heads[name] or 1
+    while need > 0 and queue and queue[head] do
+      local lot = queue[head]
       local n = math.min(need, lot[1])
       local c = n * lot[2]
       r.cost, r.got, need = r.cost + c, r.got + n, need - n
@@ -547,7 +548,15 @@ function L:Summary(since)
       if lot[4] then r.craftGot, r.craftCost = r.craftGot + n, r.craftCost + c end
       r.roots[#r.roots + 1] = lot[5]
       lot[1] = lot[1] - n
-      if lot[1] <= 0 then table.remove(queue, 1) end
+      if lot[1] <= 0 then
+        queue[head] = false -- release the lot while preserving the array length for appends
+        head = head + 1
+      end
+    end
+    if queue and head > #queue then
+      lots[name], heads[name] = {}, nil
+    elseif queue then
+      heads[name] = head
     end
     return r
   end
@@ -659,7 +668,12 @@ function L:Summary(since)
   -- bought and not sold yet (any time): their cost
   s.open = {}
   for name, queue in pairs(lots) do
-    for _, lot in ipairs(queue) do
+    local first = heads[name] or 1
+    -- Expose only open lots, densely indexed in purchase order.
+    if first > 1 then lots[name] = {} end
+    for i = first, #queue do
+      local lot = queue[i]
+      if first > 1 then lots[name][i - first + 1] = lot end
       s.holding = s.holding + lot[1] * lot[2]
       s.holdingUnits = s.holdingUnits + lot[1]
       s.open[name] = (s.open[name] or 0) + lot[1]
