@@ -71,14 +71,37 @@ end
 -- the guild roster, when the game has it: is this guildmate online? Read into a
 -- name list at most every few seconds (it used to be walked for every message of a
 -- long whispered answer, a whole big guild each time).
-local roster, rosterAt = nil, 0
+local roster, identities, rosterAt = nil, nil, 0
+local function realmName()
+  local realm = GetNormalizedRealmName and GetNormalizedRealmName()
+  if not realm or realm == "" then realm = GetRealmName and GetRealmName() end
+  return realm and realm:gsub("%s", ""):lower() or nil
+end
+
+-- A stable, fully qualified identity for authorization. Display names stay exactly as
+-- the roster supplies them, but comparisons include the realm and ignore only case.
+local function canonicalIdentity(full)
+  if type(full) ~= "string" then return nil end
+  full = full:match("^%s*(.-)%s*$")
+  local player, realm = full:match("^(.-)%-([^%-]+)$")
+  if not player then player, realm = full, realmName() end
+  realm = realm and realm:gsub("%s", ""):lower()
+  if player == "" or not realm or realm == "" then return nil end
+  return player:lower() .. "-" .. realm
+end
+
 local function readRoster()
   if not (IsInGuild and IsInGuild()) or not GetNumGuildMembers or not GetGuildRosterInfo then return nil end
   if not roster or GetTime() - rosterAt > 5 then
-    roster, rosterAt = {}, GetTime()
+    roster, identities, rosterAt = {}, {}, GetTime()
     for i = 1, GetNumGuildMembers() or 0 do
       local full, _, _, _, _, _, _, _, online = GetGuildRosterInfo(i)
-      if full then roster[baseName(full)] = online and true or false end
+      if full then
+        local isOnline = online and true or false
+        roster[baseName(full)] = isOnline
+        local id = canonicalIdentity(full)
+        if id then identities[id] = { name = full, online = isOnline, base = baseName(full):lower() } end
+      end
     end
   end
   return roster
@@ -90,7 +113,7 @@ local function offlineInGuild(name)
   if online == nil then return false end -- not in the roster we have: let the game decide
   return not online
 end
-FI:On("GUILD_ROSTER_UPDATE", function() roster = nil end)
+FI:On("GUILD_ROSTER_UPDATE", function() roster, identities = nil, nil end)
 -- Whispered price data is only taken from guildmates: anyone can whisper an addon
 -- message, and while we wait for an answer (history, a catch-up, the newest scan) a
 -- stranger could otherwise feed in made-up prices. A guildmate is someone on the roster,
@@ -133,7 +156,15 @@ sender:SetScript("OnUpdate", function(self, e)
     local m = table.remove(queue, nextIndex())
     local to = m[2] == "WHISPER" and baseName(m[3])
     if to and Y.RefreshRoster then Y.RefreshRoster() end
-    if to and (gone[to] or offlineInGuild(to)) then
+    local permitted = true
+    if m[6] then
+      local ok, result = pcall(m[6], m[3])
+      permitted = ok and result == true
+    end
+    if not permitted then
+      -- Authorization guards are checked when a queued whisper actually leaves, not
+      -- only when it was queued. A stale partner transfer is silently discarded.
+    elseif to and (gone[to] or offlineInGuild(to)) then
       gone[to] = true
       Y:DropWhispers(to) -- they left: drop the rest of their answer, send nothing
     else
@@ -198,10 +229,11 @@ if ChatFrame_AddMessageEventFilter then
 end
 
 -- `first`: put it at the front of the line (short notices that must not wait)
-local function send(msg, channel, target, tag, first, prefix)
-  local m = { msg, channel or "GUILD", target, tag, prefix }
+local function send(msg, channel, target, tag, first, prefix, guard)
+  local m = { msg, channel or "GUILD", target, tag, prefix, guard }
   if first then table.insert(queue, 1, m) else queue[#queue + 1] = m end
   sender:Show()
+  return true
 end
 
 function Y:QueueLength() return #queue end
@@ -237,6 +269,33 @@ function Y:GuildMember(name)
     end
   end
   return nil
+end
+
+-- The roster identity used by the private partner protocol. The fourth result says
+-- whether a non-empty roster was available, so callers can distinguish "not a member"
+-- from "membership cannot be checked yet" and fail closed in both cases.
+-- With `exact`, a realm-qualified sender must match that exact roster identity. Without
+-- it, a typed or legacy short name may resolve only when it identifies one roster row.
+function Y:GuildMemberIdentity(name, exact)
+  local list = readRoster()
+  if not list or not next(list) or not identities then return nil, nil, nil, false end
+  local id = canonicalIdentity(name)
+  if id and identities[id] then
+    local member = identities[id]
+    return member.name, member.online, id, true
+  end
+  if exact or type(name) ~= "string" then return nil, nil, nil, true end
+  local want = baseName(name):lower()
+  local foundId, found
+  for candidateId, member in pairs(identities) do
+    local have = member.base
+    if have == want or have:sub(1, #want + 1) == want .. " " or want:sub(1, #have + 1) == have .. " " then
+      if found then return nil, nil, nil, true end -- ambiguous short name
+      foundId, found = candidateId, member
+    end
+  end
+  if found then return found.name, found.online, foundId, true end
+  return nil, nil, nil, true
 end
 
 -- Packs "entry;entry;..." into messages under the size limit
