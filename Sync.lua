@@ -93,11 +93,18 @@ end
 FI:On("GUILD_ROSTER_UPDATE", function() roster = nil end)
 -- Whispered price data is only taken from guildmates: anyone can whisper an addon
 -- message, and while we wait for an answer (history, a catch-up, the newest scan) a
--- stranger could otherwise feed in made-up prices. (No roster loaded yet: allowed.)
+-- stranger could otherwise feed in made-up prices. A guildmate is someone on the roster,
+-- or heard on the guild's addon channel this session (only the guild can send there).
+-- No roster loaded yet and not heard from: refused, and the roster is asked for.
+local guildSeen = {}
+Y.guildSeen = guildSeen
 local function fromGuildmate(name)
+  if guildSeen[name] then return true end
   local list = readRoster()
-  if not list or not next(list) then return true end
-  return list[name] ~= nil
+  if list and next(list) then return list[name] ~= nil end
+  if C_GuildInfo and C_GuildInfo.GuildRoster then C_GuildInfo.GuildRoster()
+  elseif GuildRoster then GuildRoster() end
+  return false
 end
 Y.FromGuildmate = fromGuildmate
 -- What we just said to the guild, until we know how addon chat names us (see isMe)
@@ -442,20 +449,35 @@ function Y.LooksForeign(realm, entries)
   return q[mid] < FOREIGN_QTY and p[mid] > FOREIGN_PRICE
 end
 
+-- One item from a guildmate's scan that's far off what we have from the last 2 days:
+-- priced over 3x (or under a third of) it, or over 5x as many listed. Skipped, the rest
+-- of the scan kept: a bad or made-up line for one item no longer gets into the history.
+-- (Y.LooksForeign checks the whole scan.)
+Y.ODD_PRICE, Y.ODD_QTY = 3, 5
+function Y.LooksOdd(old, t, mkt, qty)
+  if not old or not old.seen or t - old.seen > 2 * 86400 or (old.qty or 0) <= 0 then return false end
+  if mkt > 0 and old.mkt and old.mkt > 0 and (mkt > old.mkt * Y.ODD_PRICE or mkt < old.mkt / Y.ODD_PRICE) then return true end
+  return qty > old.qty * Y.ODD_QTY and qty - old.qty > 50
+end
+
 local function save(s)
   local realm = FI:Market(s.market)
   for _, e in ipairs(s.buf or {}) do
     local id, mkt, mn, qty, cnt = e[1], e[2], e[3], e[4], e[5]
     local old = realm.items[id]
     if old and old.mkt and old.seen == s.prevScan and s.prev[id] == nil then s.prev[id] = old.mkt end
-    local ok = H.RecordShared(realm, id, s.t, mkt, mn, qty, cnt)
-    local it = realm.items[id]
-    if not ok and s.reply and it and (it.seen or 0) <= s.t then
-      -- the catch-up got here first with this point: add the listings it lacked
-      it.mkt, it.min, it.qty, it.cnt, it.seen, it.shared, it.src = mkt, mn, qty, cnt, s.t, true, nil
-      ok = true
+    if Y.LooksOdd(old, s.t, mkt, qty) then
+      Y.odd = (Y.odd or 0) + 1
+    else
+      local ok = H.RecordShared(realm, id, s.t, mkt, mn, qty, cnt)
+      local it = realm.items[id]
+      if not ok and s.reply and it and (it.seen or 0) <= s.t then
+        -- the catch-up got here first with this point: add the listings it lacked
+        it.mkt, it.min, it.qty, it.cnt, it.seen, it.shared, it.src = mkt, mn, qty, cnt, s.t, true, nil
+        ok = true
+      end
+      if ok then s.items = s.items + 1 end
     end
-    if ok then s.items = s.items + 1 end
   end
   for _, id in ipairs(s.goneBuf or {}) do
     if H.RecordGone(realm, id, s.t) then s.gone = (s.gone or 0) + 1 end
@@ -788,6 +810,7 @@ FI:On("CHAT_MSG_ADDON", function(_, prefix, text, channel, from)
     H = H or FI.History
     local kind, rest = text:sub(1, 1), text:sub(2)
     Y.peers[who] = time()
+    guildSeen[who] = true
     if kind == "S" then onStart("n:" .. who, rest, nil, "neutral")
     elseif kind == "B" then onBatch("n:" .. who, rest)
     elseif kind == "X" then onGone("n:" .. who, rest)
@@ -800,6 +823,7 @@ FI:On("CHAT_MSG_ADDON", function(_, prefix, text, channel, from)
   Y.peers[who] = time()
   gone[who] = nil -- they're online
   if channel == "GUILD" then
+    guildSeen[who] = true
     if kind == "S" then onStart(who, rest)
     elseif kind == "B" then onBatch(who, rest)
     elseif kind == "X" then onGone(who, rest)
@@ -823,6 +847,8 @@ FI:On("CHAT_MSG_ADDON", function(_, prefix, text, channel, from)
       end
     end
   else
+    -- (a version is no price data: noted from anyone who answers our hello)
+    if kind == "W" then Y:NoteVersion(who, rest); return end
     if not fromGuildmate(who) then return end
     if kind == "H" then onHistory(who, rest)
     elseif kind == "F" then onHistoryDone(who)
@@ -831,7 +857,6 @@ FI:On("CHAT_MSG_ADDON", function(_, prefix, text, channel, from)
     elseif kind == "B" then onBatch("@" .. who, rest)
     elseif kind == "X" then onGone("@" .. who, rest)
     elseif kind == "E" then onEnd("@" .. who, who, rest)
-    elseif kind == "W" then Y:NoteVersion(who, rest)
     elseif kind == "K" then onCatchup(who, rest)
     elseif kind == "G" then onCatchupDone(who) end
   end

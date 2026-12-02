@@ -3,6 +3,8 @@ local day, base = 86400, 20000
 local realm = {items={[42]={h={}}}}
 fi.Realm = function() return realm end
 fi.Pack = {Walk=function(_, _, _, raw) return raw end}
+fi.CutRate = function() return 0.15 end
+fi.Auctions = { DepositEach = function(_, id) assert(id == 42); return 2 end }
 fi.load("History")
 fi.load("Lab")
 local lab = fi.Lab
@@ -21,6 +23,9 @@ assert(later.price[base+8] == nil, "exclude a one-day jump")
 assert(later.price[base+19] == 400, "adapt to a sustained change")
 local trade = lab:Dip(later, 0.20, 7)
 assert(trade and trade.trades[1].buyDay == base+7)
+local first = trade.trades[1]
+local expectedProfit = first.sell * 0.97 * 0.85 - first.buy - 2
+assert(math.abs(first.profit - expectedProfit) < 0.00001, "apply undercut, neutral cut and deposit")
 -- A later low-volume neighbor cannot retroactively change the spike decision.
 realm.items[42].h = {}
 for d=0,3 do append(d, 200) end

@@ -8,7 +8,7 @@
 <h2>✨ Features</h2>
 <p><strong>🧭 Everything in one window</strong></p>
 <ul>
-<li>A sidebar in three groups: <strong>Market</strong> (Overview, Chart), <strong>Opportunities</strong> (Deals, Crafting, Loot) and <strong>Portfolio</strong> (Auctions, P&amp;L, Ledger)</li>
+<li>A sidebar in three groups: <strong>Market</strong> (Overview, Chart), <strong>Opportunities</strong> (Deals, Crafting, Loot, Lab) and <strong>Portfolio</strong> (Auctions, P&amp;L, Ledger)</li>
 </ul>
 <p><strong>📈 Price charts like a trading app</strong></p>
 <ul>
@@ -17,6 +17,9 @@
 <li>7/25 moving averages and an item's "usual price" band</li>
 <li>Market depth on the side shows how many are listed at each price and where the wall is</li>
 <li>Right-click the chart to set a price alert, and drag the line to move it</li>
+<li><strong>Draw:</strong> trend lines with their % change, saved per item. Technical analysis, for the brave</li>
+<li><strong>Price ladder:</strong> with the AH open, click a price in Market Depth to buy everything up to it (the game quotes first, nothing is bought until you press Buy), or right-click to post 1c under it</li>
+<li><strong>Profile:</strong> one page per item with its price, trading, weekly pattern, crafting and what you hold (<code>/goon des &lt;item&gt;</code>)</li>
 </ul>
 <p><strong>📊 Market overview</strong></p>
 <ul>
@@ -30,7 +33,8 @@
 <li><strong>Vendor:</strong> cheaper than an NPC pays for it, so the profit is guaranteed</li>
 <li><strong>Disenchant:</strong> gear that's cheaper than the materials it breaks into</li>
 <li><strong>Rare finds:</strong> rarely listed items showing up well under their 60-day usual price</li>
-<li>Every deal shows the buy price, sell price after the AH cut, profit, margin and how fast it sells</li>
+<li><strong>Resets:</strong> thin markets you could buy out and relist higher, with the cost, expected profit (what sells in a week, less lost deposits) and days to sell back</li>
+<li>Every deal shows the buy price, sell price after the AH cut (5% at your faction's AH, 15% at the neutral one), profit, margin and how fast it sells</li>
 <li>A pop-up tells you when a scan turns up new deals worth your time</li>
 </ul>
 <p><strong>🔨 Crafting profit</strong> (<code>/goon2</code>)</p>
@@ -38,6 +42,11 @@
 <li>Every recipe you know, with its cost to craft, sale price, profit, margin and sales per day</li>
 <li>Each reagent is priced at the cheaper of the vendor and the AH</li>
 <li>An overview shows which recipes are getting more or less profitable</li>
+</ul>
+<p><strong>🧪 Strategy Lab</strong> (<code>/goon lab</code>)</p>
+<ul>
+<li>Test trading ideas on past prices: weekly flips (buy Monday, sell raid night) and buying the dip</li>
+<li>Tested walk-forward, after the AH cut, a 3% undercut and a deposit, with open losing trades counted and 3+ trades needed, so luck doesn't look like a pattern</li>
 </ul>
 <p><strong>🧾 P&amp;L card</strong></p>
 <ul>
@@ -83,9 +92,10 @@
 <h2>🔄 How it gets its prices</h2>
 <ul>
 <li><strong>Auto-scan:</strong> open the AH and Goonberg scans it, then again every 15 minutes while the AH stays open (the most Blizzard allows). If Auctionator runs the scan, Goonberg reads those results too.</li>
-<li><strong>Guild sync:</strong> guildmates running Goonberg share their scans automatically. New installs get up to 21 days of history from a guildmate. The traffic is kept light and only guild messages are accepted. Turn it off with <code>/goon sync off</code>.</li>
+<li><strong>Guild sync:</strong> guildmates running Goonberg share their scans automatically. New installs get up to 21 days of history from a guildmate. The traffic is kept light and price data is only accepted from guildmates. Turn it off with <code>/goon sync off</code>.</li>
 <li><strong>Goonberg Data (optional):</strong> a separate free download with daily prices for every US and EU Auction House, so items have a price before your first scan. Your own scans count whenever they're newer.</li>
 <li><strong>Auctionator import:</strong> pulls in any price history Auctionator already has, so your charts start out full.</li>
+<li><strong>TradeSkillMaster (optional):</strong> with TSM installed, tooltips show its market value too, and crafting uses it where Goonberg has no recent price. It's only read in game, never saved or sent.</li>
 <li><strong>Works anywhere:</strong> charts, tooltips, deals and crafting margins all keep working after you close the AH.</li>
 </ul>
 <hr>
@@ -108,7 +118,8 @@
 <h2>📝 Good to know</h2>
 <ul>
 <li><strong>Auctionator is optional.</strong> Goonberg does its own scanning.</li>
-<li>"Est. sold" is an estimate. The game doesn't show sales, so Goonberg counts listings that disappear between scans, which includes cancelled and expired auctions.</li>
+<li><strong>Listings, not sales.</strong> WoW doesn't tell addons what sold or what anyone wants to buy (there are no buy orders). Charts and depth come from listings, and "Est. sold" counts listings that disappear between scans. Ones about to expire aren't counted, but cancelled ones are, so treat it as an upper bound.</li>
+<li><strong>Hard to fool:</strong> the market price ignores walls of overpriced listings and needs two scans to confirm a big rise, one-off troll prices are left out of the history, and odd lines in a guildmate's scan are skipped.</li>
 <li>Deals come from the last scan, so someone may have bought them already.</li>
 <li><strong>Your market only.</strong> Prices from another ruleset or faction never mix with yours, and the neutral AH is kept apart too. The P&amp;L is per character.</li>
 <li><strong>Private unless you share it.</strong> The guild leaderboard is opt-in, and the Ledger goes only to the partner you link with.</li>
