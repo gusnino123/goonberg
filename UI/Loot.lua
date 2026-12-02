@@ -9,6 +9,7 @@ local T = { view = "Items", filter = "All", search = "", expanded = {},
 FI.LootTab = T
 local W = FI.Widgets
 local C = FI.colors
+local function literal(value) return FI.Loot.LiteralText(value) end
 
 local ITEM_COLS = {
   { key = "req", label = "Req", r = -322 },
@@ -109,7 +110,7 @@ local function makeRow(parent)
     GameTooltip:SetOwner(self, "ANCHOR_CURSOR_RIGHT")
     local soft = C.soft
     if row.group then
-      GameTooltip:AddLine(row.name)
+      GameTooltip:AddLine(literal(row.name))
       if row.minLevel then GameTooltip:AddDoubleLine("Levels", ("%d-%d"):format(row.minLevel, row.maxLevel or row.minLevel), soft[1], soft[2], soft[3], 1, 1, 1) end
       GameTooltip:AddDoubleLine("Drops you can sell", row.count, soft[1], soft[2], soft[3], 1, 1, 1)
       if row.perClear and row.perClear > 0 then GameTooltip:AddDoubleLine("Worth per run (bosses and chests)", FI.Coins(row.perClear), soft[1], soft[2], soft[3], C.up[1], C.up[2], C.up[3]) end
@@ -118,14 +119,14 @@ local function makeRow(parent)
       return
     end
     if self.dungeon then
-      GameTooltip:AddLine(row.name)
+      GameTooltip:AddLine(literal(row.name))
       GameTooltip:AddDoubleLine("Sellable drops worth, per clear", FI.Coins(row.perClear), soft[1], soft[2], soft[3], 1, 1, 1)
       if row.best then GameTooltip:AddDoubleLine("Most valuable drop", row.best.name, soft[1], soft[2], soft[3], 1, 1, 1) end
       GameTooltip:AddLine("|cff9e998fAverage gold from Bind on Equip and unbound boss drops, at AH prices. Click to see them.|r", nil, nil, nil, true)
     else
       GameTooltip:SetItemByID(row.id)
       GameTooltip:AddLine(" ")
-      GameTooltip:AddDoubleLine("Drops from", row.trash and ("Trash in " .. row.instance) or (row.boss .. ", " .. row.instance), soft[1], soft[2], soft[3], 1, 1, 1)
+      GameTooltip:AddDoubleLine("Drops from", row.trash and ("Trash in " .. literal(row.instance)) or (literal(row.boss) .. ", " .. literal(row.instance)), soft[1], soft[2], soft[3], 1, 1, 1)
       if row.trash and row.listedChance then
         GameTooltip:AddDoubleLine("Drop chance, per trash mob", ("%.2f%%"):format(row.chance * 100), soft[1], soft[2], soft[3], 1, 1, 1)
         if row.drops > 0 then GameTooltip:AddDoubleLine("   Seen by you and your guild", ("%d times"):format(row.drops), soft[1], soft[2], soft[3], 0.82, 0.82, 0.82) end
@@ -221,8 +222,8 @@ local function updateItemRow(r, row)
   if row.rare then tags[#tags + 1] = TAG.rare end
   r.name:SetText(row.name .. (#tags > 0 and ("   " .. table.concat(tags, "  ")) or ""))
   r.name:SetTextColor(FI:ItemQualityColor(row.id))
-  local where = row.trash and "Trash (any mob)" or (row.boss .. (row.rareSpawn and " (rare spawn)" or "") .. (row.object and " (chest)" or ""))
-  r.from:SetText(T.grouped and where or (where .. "  ·  " .. row.instance))
+  local where = row.trash and "Trash (any mob)" or (literal(row.boss) .. (row.rareSpawn and " (rare spawn)" or "") .. (row.object and " (chest)" or ""))
+  r.from:SetText(T.grouped and where or (where .. "  ·  " .. literal(row.instance)))
   local c = r.cells
   c.req:SetText(row.req > 1 and row.req or "-")
   setColor(c.req, C.soft)
@@ -251,7 +252,7 @@ end
 local function updateDungeonRow(r, dg)
   r.dungeon = true
   showItemCells(r, false)
-  r.name:SetText(dg.name)
+  r.name:SetText(literal(dg.name))
   setColor(r.name, C.text)
   local c = r.dcells
   c.bosses:SetText(dg.bossCount)
@@ -273,7 +274,7 @@ local function updateGroupRow(r, g)
   showGroup(r, true)
   r.zebra:Hide()
   if T:IsOpen(g) then r.gArrow:SetDown(true) else r.gArrow:SetRight() end
-  r.gName:SetText(g.name)
+  r.gName:SetText(literal(g.name))
   r.gLevel:SetText(g.minLevel and ("Level %d-%d"):format(g.minLevel, g.maxLevel or g.minLevel) or "")
   local parts = { ("%d item%s"):format(g.count, g.count == 1 and "" or "s") }
   if g.best and g.best.price then parts[#parts + 1] = "best " .. FI.Coins(g.best.price) end
@@ -426,7 +427,7 @@ function T:Refresh()
   self.filterChoice:SetShown(not dungeons)
   self.dungeonChip:SetShown(not dungeons and self.dungeon ~= nil)
   if self.dungeon then
-    self.dungeonChip:SetLabel(self.dungeon .. "   x")
+    self.dungeonChip:SetLabel(literal(self.dungeon) .. "   x")
     self.dungeonChip:SetWidth(self.dungeonChip.label:GetStringWidth() + 24)
   end
 

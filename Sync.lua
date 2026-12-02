@@ -772,27 +772,42 @@ end
 -- ---------------------------------------------------------------------------
 function Y:ShareKill(guid, instance, key, boss, items)
   if not canSync() or self:ActivePeers() == 0 then return end
-  local ids = {}
-  for _, id in ipairs(items) do ids[#ids + 1] = b36(id) end
-  local msg = table.concat({ "L" .. guid, key, boss or "", instance or "", table.concat(ids, ",") }, "^")
-  if #msg > MSG_MAX then msg = msg:sub(1, MSG_MAX):gsub(",[^,]*$", "") end
+  local ids, seen = {}, {}
+  for _, id in ipairs(items) do
+    if type(id) == "number" and id > 0 and id == math.floor(id) and not seen[id] then
+      seen[id] = true
+      ids[#ids + 1] = b36(id)
+    end
+  end
+  local msg = table.concat({ "L" .. guid, key, boss or "", instance or "", "" }, "^")
+  if #msg > MSG_MAX then return end
+  for i, id in ipairs(ids) do
+    local suffix = (i == 1 and "" or ",") .. id
+    if #msg + #suffix > MSG_MAX then break end
+    msg = msg .. suffix
+  end
   send(msg, "GUILD", nil, "loot")
 end
 
 local function onKill(from, rest)
-  local guid, key, boss, instance, ids = strsplit("^", rest)
-  if not guid or not key or key == "" then return end
+  if type(rest) ~= "string" or #rest > MSG_MAX then return end
+  local guid, key, boss, instance, ids, extra = strsplit("^", rest)
+  if not guid or not key or key == "" or boss == nil or instance == nil or ids == nil or extra then return end
   local items = {}
-  for v in (ids or ""):gmatch("[^,]+") do
-    local id = n36(v)
-    if id and id > 0 then items[#items + 1] = id end
+  if ids ~= "" then
+    if ids:sub(1, 1) == "," or ids:sub(-1) == "," or ids:find(",,", 1, true) then return end
+    for v in ids:gmatch("[^,]+") do
+      if not v:match("^[0-9a-z]+$") then return end
+      local id = n36(v)
+      if not id or id <= 0 or id ~= math.floor(id) then return end
+      items[#items + 1] = id
+    end
   end
   local L = FI.Loot
-  if not L then return end
-  local d = L.DB()
-  local npc = L.NpcFromGUID(guid)
-  if npc and not d.bossNpc[npc] then d.bossNpc[npc] = { key = key, name = boss, instance = instance } end
-  L:Record(guid, instance ~= "" and instance or nil, key, boss ~= "" and boss or nil, items)
+  if not L or not L.ValidPeerLabel(boss) or not L.ValidPeerLabel(instance) then return end
+  -- Remote labels are compatibility fields only. RecordRemote resolves trusted
+  -- names and instances from this client's bundled or locally observed sources.
+  L:RecordRemote(from, guid, key, items)
 end
 
 local function shortName(full)
