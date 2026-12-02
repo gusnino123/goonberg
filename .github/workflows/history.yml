@@ -10,24 +10,28 @@ on:
   issues:
     types: [opened, edited]
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
 concurrency:
   group: history-${{ github.event.issue.number }}
   cancel-in-progress: true
 jobs:
-  add:
+  validate:
     if: contains(github.event.issue.labels.*.name, 'price-history') && github.event.issue.state == 'open'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    concurrency:
+      group: history-submissions
+      queue: max
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      ok: ${{ steps.check.outputs.ok }}
     env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      ISSUE: ${{ github.event.issue.number }}
       BODY: ${{ github.event.issue.body }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Get and check the file
         id: check
         run: |
@@ -40,16 +44,69 @@ jobs:
           fi
           if [ -z "$MSG" ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
-            echo "file=$FILE" >> "$GITHUB_OUTPUT"
-            echo "$SUMMARY" > /tmp/summary.json
+            echo "$SUMMARY" > /tmp/share/summary.json
           else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
             printf 'Thanks! This one couldn'"'"'t be used: %s\n\nYou can edit the issue to attach a new file; it will be checked again.\n' "$MSG" > /tmp/comment.md
-            gh issue comment "$ISSUE" --body-file /tmp/comment.md
           fi
-      - name: Add it to the shipped history
+      - name: Save the checked file
         if: steps.check.outputs.ok == 'true'
-        env:
-          FILE: ${{ steps.check.outputs.file }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: checked-history
+          path: |
+            /tmp/share/GoonbergShare.lua
+            /tmp/share/summary.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Save the rejection
+        if: steps.check.outputs.ok == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: history-rejection
+          path: /tmp/comment.md
+          if-no-files-found: error
+          retention-days: 1
+
+  comment:
+    needs: validate
+    if: needs.validate.outputs.ok == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE: ${{ github.event.issue.number }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: history-rejection
+          path: /tmp
+      - run: gh issue comment "$ISSUE" --body-file /tmp/comment.md
+
+  add:
+    needs: validate
+    if: needs.validate.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE: ${{ github.event.issue.number }}
+      FILE: /tmp/share/GoonbergShare.lua
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the checked file
+        uses: actions/download-artifact@v4
+        with:
+          name: checked-history
+          path: /tmp/share
+      - name: Add it to the shipped history
         run: |
           python3 tools/build_seed.py "$FILE" | tee /tmp/build.txt
           BRANCH="history/issue-$ISSUE"
@@ -66,7 +123,7 @@ jobs:
           git push -q -f origin "$BRANCH"
           python3 - <<'PY' > /tmp/pr.md
           import json, os
-          s = json.load(open("/tmp/summary.json"))
+          s = json.load(open("/tmp/share/summary.json"))
           print("Price history shared in #%s, checked by tools/contribute.py (prices only, every number in range)." % os.environ["ISSUE"])
           print()
           print("| Market | Items | Prices | From | To |")
