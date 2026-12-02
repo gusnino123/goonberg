@@ -1,4 +1,5 @@
 """Shared helpers: read WoW's Lua SavedVariables and read/write Goonberg seed files."""
+from collections import deque
 import os
 import re
 
@@ -51,18 +52,41 @@ def tokens(text):
 
 
 class Reader:
-    def __init__(self, text):
-        self.toks = list(tokens(text))
-        self.i = 0
+    def __init__(self, text, max_tokens=None, max_depth=None, max_entries=None,
+                 max_token_length=None, list_arrays=False):
+        self.toks = iter(tokens(text))
+        self.ahead = deque()
+        self.done = False
+        self.tokens_read = 0
+        self.depth = 0
+        self.entries = 0
+        self.max_tokens = max_tokens
+        self.max_depth = max_depth
+        self.max_entries = max_entries
+        self.max_token_length = max_token_length
+        self.list_arrays = list_arrays
 
-    def peek(self):
-        return self.toks[self.i] if self.i < len(self.toks) else (None, None)
+    def peek(self, offset=0):
+        while len(self.ahead) <= offset and not self.done:
+            try:
+                token = next(self.toks)
+            except StopIteration:
+                self.done = True
+                break
+            self.tokens_read += 1
+            if self.max_tokens is not None and self.tokens_read > self.max_tokens:
+                raise ValueError("too many tokens")
+            if self.max_token_length is not None and len(token[1]) > self.max_token_length:
+                raise ValueError("token is too long")
+            self.ahead.append(token)
+        return self.ahead[offset] if len(self.ahead) > offset else (None, None)
 
     def take(self, value=None):
         t = self.peek()
         if value is not None and t[1] != value:
             raise ValueError("expected %s, got %s" % (value, t[1]))
-        self.i += 1
+        if self.ahead:
+            self.ahead.popleft()
         return t
 
     def value(self):
@@ -78,25 +102,45 @@ class Reader:
         raise ValueError("unexpected " + str(v))
 
     def table(self):
-        t, n = {}, 1
-        while self.peek()[1] != "}":
-            if self.peek()[1] == "[":
-                self.take("[")
-                k = self.value()
-                self.take("]")
-                self.take("=")
-                t[k] = self.value()
-            elif self.peek()[0] == "name" and self.toks[self.i + 1][1] == "=":
-                k = self.take()[1]
-                self.take("=")
-                t[k] = self.value()
-            else:
-                t[n] = self.value()
-                n += 1
-            if self.peek()[1] in (",", ";"):
-                self.take()
-        self.take("}")
-        return t
+        self.depth += 1
+        if self.max_depth is not None and self.depth > self.max_depth:
+            self.depth -= 1
+            raise ValueError("tables are nested too deeply")
+        t, n = ([] if self.list_arrays else {}), 1
+        try:
+            while self.peek()[1] != "}":
+                if self.peek()[1] == "[":
+                    self.take("[")
+                    k = self.value()
+                    self.take("]")
+                    self.take("=")
+                    v = self.value()
+                    if isinstance(t, list):
+                        t = {i + 1: value for i, value in enumerate(t)}
+                    t[k] = v
+                elif self.peek()[0] == "name" and self.peek(1)[1] == "=":
+                    k = self.take()[1]
+                    self.take("=")
+                    v = self.value()
+                    if isinstance(t, list):
+                        t = {i + 1: value for i, value in enumerate(t)}
+                    t[k] = v
+                else:
+                    v = self.value()
+                    if isinstance(t, list):
+                        t.append(v)
+                    else:
+                        t[n] = v
+                    n += 1
+                self.entries += 1
+                if self.max_entries is not None and self.entries > self.max_entries:
+                    raise ValueError("too many table entries")
+                if self.peek()[1] in (",", ";"):
+                    self.take()
+            self.take("}")
+            return t
+        finally:
+            self.depth -= 1
 
 
 def read_saved(path):
