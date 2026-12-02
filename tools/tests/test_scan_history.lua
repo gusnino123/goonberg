@@ -43,3 +43,11 @@ fi.db = {realms={older={items={old,clean}}}}
 for _, fn in ipairs(loaded) do fn(nil,"GoonbergTerminal") end
 assert(#old.h == 4 and old.h[4] == 0 and H.PriceAt(old, morning) == 80)
 assert(clean.h == cleanHistory, "leave already-ordered history in place")
+
+-- Expiring listings and two-scan price confirmation still use real scan data.
+H.Record(realm, 8, day - 1800, 100, 100, 10, 1, nil, {4, 0})
+H.Merge(realm, 8, {{noon, 1000, 200}})
+local live = H.Record(realm, 8, day, 180, 180, 3, 1)
+assert(live.h[8] == 3 and live.mkt == 100, "remove four expiries and defer the rise")
+assert(H.RecordShared(realm, 8, day + 900, 170, 170, 3, 1))
+assert(live.mkt == 170, "a guild scan can confirm a local rise")

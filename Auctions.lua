@@ -12,7 +12,6 @@ local A = {}
 FI.Auctions = A
 
 local HOUR = 3600
-local CUT = 0.05
 -- AH money mail arrives an hour after the sale on Classic realms, at once on retail
 A.MAIL_DELAY = (WOW_PROJECT_ID and WOW_PROJECT_MAINLINE and WOW_PROJECT_ID == WOW_PROJECT_MAINLINE) and 0 or HOUR
 -- The owner list says how long an auction has left only as a range (1-4)
