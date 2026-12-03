@@ -51,3 +51,9 @@ local live = H.Record(realm, 8, day, 180, 180, 3, 1)
 assert(live.h[8] == 3 and live.mkt == 100, "remove four expiries and defer the rise")
 assert(H.RecordShared(realm, 8, day + 900, 170, 170, 3, 1))
 assert(live.mkt == 170, "a guild scan can confirm a local rise")
+
+-- Removing a daily sample must keep the two scans' order-book sale estimate.
+H.Record(realm, 9, day - 600, 100, 100, 10, 2, {100, 5, 200, 5})
+H.Merge(realm, 9, {{noon, 200, 50}})
+local book = H.Record(realm, 9, day, 100, 100, 5, 1, {100, 5})
+assert(book.h[8] == 0, "a listing pulled above the cheapest price was counted as sold")

@@ -17,13 +17,17 @@ UI.TOP = 60   -- title bar and header row: the sidebar and body start below this
 UI.GROUPS = {
   { "Market", { { "overview", "Overview" }, { "chart", "Chart" } } },
   { "Opportunities", { { "deals", "Deals" }, { "craft", "Crafting" }, { "loot", "Loot" }, { "lab", "Lab" } } },
-  { "Portfolio", { { "auctions", "Auctions" }, { "pnl", "P&L" }, { "ledger", "Ledger" } } },
+  { "Portfolio", { { "worth", "Net Worth" }, { "auctions", "Auctions" }, { "pnl", "P&L" }, { "ledger", "Ledger" } } },
 }
 
+-- Two saved spots: where the window goes on its own (db.window) and where it goes while
+-- the Auction House is open (db.ahWindow: wherever you last put it there, else beside
+-- the AH). Saved as its top-left corner, so a window docked to the AH is saved right too.
 local function savePosition(f)
-  if f.docked then return end
-  local point, _, relPoint, x, y = f:GetPoint(1)
-  FI.db.window = { point = point, relPoint = relPoint, x = x, y = y }
+  local left, top = f:GetLeft(), f:GetTop()
+  if not left or not top then return end
+  local spot = { point = "TOPLEFT", relPoint = "BOTTOMLEFT", x = math.floor(left + 0.5), y = math.floor(top + 0.5) }
+  if f.docked then FI.db.ahWindow = spot else FI.db.window = spot end
 end
 
 local function restorePosition(f)
@@ -58,7 +62,7 @@ end
 local function draggable(region, f)
   region:EnableMouse(true)
   region:RegisterForDrag("LeftButton")
-  region:SetScript("OnDragStart", function() f.docked = false; f:StartMoving() end)
+  region:SetScript("OnDragStart", function() f:StartMoving() end)
   region:SetScript("OnDragStop", function() f:StopMovingOrSizing(); savePosition(f) end)
 end
 
@@ -73,9 +77,30 @@ local function window()
     f.native = true
     return f
   end
-  local f = W.Box(UIParent, { 0.06, 0.06, 0.06 }, C.border, nil, true)
+  local f = W.Box(UIParent, C.window, C.border, 1, true)
   _G.GoonbergTerminalFrame = f
   W.Shadow(f)
+  if W.terminal then
+    -- goonberg.io's top bar: a sunken strip with the amber brand block at its left
+    local bar = W.Tex(f, C.sunken, 1, "BORDER")
+    bar:SetPoint("TOPLEFT", 1, -1); bar:SetPoint("TOPRIGHT", -1, -1); bar:SetHeight(UI.TITLE - 1)
+    local rule = W.Tex(f, C.border, 1, "BORDER")
+    rule:SetPoint("TOPLEFT", bar, "BOTTOMLEFT"); rule:SetPoint("TOPRIGHT", bar, "BOTTOMRIGHT"); rule:SetHeight(1)
+    local brand = CreateFrame("Frame", nil, f)
+    brand:SetPoint("TOPLEFT", 1, -1)
+    brand:SetHeight(UI.TITLE - 1)
+    local block = W.Tex(brand, C.gold, 1, "BACKGROUND")
+    block:SetAllPoints()
+    local name = W.Text(brand, 12, C.onAccent, nil, nil, true)
+    name:SetText("GOONBERG TERMINAL")
+    name:SetPoint("LEFT", 10, 0)
+    brand:SetWidth(math.ceil(name:GetStringWidth() or 120) + 20)
+    f.brand = brand
+    local close = W.Button(f, "X", 26, UI.TITLE - 1, "ghost")
+    close:SetPoint("TOPRIGHT", -1, -1)
+    close:SetScript("OnClick", function() f:Hide() end)
+    return f
+  end
   local title = W.Text(f, 13, C.gold)
   title:SetText("Goonberg Terminal")
   title:SetPoint("TOP", 0, -5)
@@ -98,7 +123,7 @@ local function buildOptions(f, level)
   btn:SetFrameLevel(level)
 
   -- solid, not the see-through panel colour: it opens over the sidebar and the list
-  local panel = W.Box(f, { 0.06, 0.06, 0.06 }, nil, 1)
+  local panel = W.Box(f, C.window, nil, 1)
   panel:SetFrameStrata("DIALOG")
   panel:SetPoint("TOPLEFT", btn, "BOTTOMLEFT", 0, -4)
   panel:EnableMouse(true) -- clicks on it don't fall through to the sidebar below
@@ -126,6 +151,12 @@ local function buildOptions(f, level)
     toggles[#toggles + 1] = t
   end
 
+  width = math.max(width, row(W.Heading(panel, "Look")))
+  y = y - 22
+  toggle("Goonberg skin", "The window in goonberg.io's terminal style: IBM Plex Mono, amber labels, blue panel bands, square everything. Off: the game's own look.\n\nChanges after a /reload (/goon skin goonberg or classic).",
+    function() return FI:SkinName() == "goonberg" end,
+    function(on) FI:SetSkin(on and "goonberg" or "classic") end)
+  y = y - 8
   width = math.max(width, row(W.Heading(panel, "Item Tooltip")))
   y = y - 22
   toggle("Show Goonberg prices on item tooltips", "Off: Goonberg adds nothing to tooltips (the same as /goon tooltip off).",
@@ -152,6 +183,42 @@ local function buildOptions(f, level)
     end,
     function() return FI.settings.deSalvager and true or false end,
     function(on) FI.settings.deSalvager = on; FI.Disenchant:ForgetCache(); FI.Deals:Run() end)
+  y = y - 8
+  width = math.max(width, row(W.Heading(panel, "Flight Path Casino")))
+  y = y - 22
+  toggle("Offer the casino on flight paths", "A small banner when you take a flight path: Play opens Goon Slots and Blackjack (Goon Chips: play money only, never gold), X closes it. It goes away when you land. /goon casino opens it any time.",
+    function() return FI.settings.casino ~= false end,
+    function(on) FI.settings.casino = on end)
+  toggle("Casino sounds", "The reels, wins and the jackpot use the game's own sounds, at its volume. Off: the casino is silent.",
+    function() return FI.settings.casinoSound ~= false end,
+    function(on) FI.settings.casinoSound = on end, OPT_INDENT)
+  y = y - 8
+  width = math.max(width, row(W.Heading(panel, "Price History")))
+  y = y - 22
+  toggle("Import Auctionator's history at login", function()
+      if not FI.Import:Available() then return "Auctionator isn't loaded. With it installed, Goonberg adds every day of prices it remembers to your charts." end
+      local last = FI.db.lastImport
+      return "Adds every day of prices Auctionator remembers to your charts, never over a day you scanned yourself."
+        .. (last and ("\n\nLast import: %s."):format(FI.Ago(last)) or "")
+    end,
+    function() return FI.settings.importAuctionator ~= false end,
+    function(on) FI.settings.importAuctionator = on end)
+  local function action(label, hint, onClick)
+    local b = W.Button(panel, label, nil, 20)
+    width = math.max(width, row(b))
+    y = y - 26
+    b:SetScript("OnClick", onClick)
+    b:HookScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:AddLine(hint, 1, 1, 1, true)
+      GameTooltip:Show()
+    end)
+    b:HookScript("OnLeave", GameTooltip_Hide)
+  end
+  action("Import from Auctionator now", "Reads Auctionator's price history again, every item (/goon import).",
+    function() FI.Import:Run(true) end)
+  action("Import a shared history file", "Fills your charts from someone else's history on your market.\n\n1. They type /goon share and log out.\n2. They send you WTF\\Account\\<account>\\SavedVariables\\GoonbergShare.lua.\n3. With the game closed, put it in that folder on your PC (replacing yours).\n4. Log in and click this (/goon import file).\n\nOnly prices for your market are read. Your own scans and current prices are kept.",
+    function() FI.Import:RunFile() end)
   panel:SetSize(math.ceil(width) + OPT_PAD * 2, -y + OPT_PAD - 2)
 
   -- shows what's saved each time it opens (a slash command may have changed it)
@@ -233,7 +300,11 @@ function UI:Build()
     if part and part.GetFrameLevel then top = math.max(top, part:GetFrameLevel() + 1) end
   end
   local options = buildOptions(f, top)
-  options:SetPoint("TOPLEFT", f, "TOPLEFT", f.native and 62 or 8, -1)
+  if f.brand then
+    options:SetPoint("LEFT", f.brand, "RIGHT", 8, 0)
+  else
+    options:SetPoint("TOPLEFT", f, "TOPLEFT", f.native and 62 or 8, -1)
+  end
   self.optionsButton = options
 
   -- The sidebar, down the left side: which tab to show
@@ -274,7 +345,8 @@ function UI:Build()
   head:SetHeight(self.TOP - self.TITLE)
   draggable(head, f)
 
-  local scan = W.Button(head, "Scan AH", 104, 30, "gold")
+  -- the main action: gold in the game's look, the site's green GO key in the terminal
+  local scan = W.Button(head, "Scan AH", 104, 30, "go")
   scan:SetPoint("BOTTOMRIGHT", head, "BOTTOMRIGHT", 0, 6)
   scan:SetScript("OnClick", function() FI.Scanner:Start(true) end)
   self.scanButton = scan
@@ -317,6 +389,7 @@ function UI:Build()
   self.tabs.pnl = FI.PnLTab:Build(body)
   self.tabs.craft = FI.CraftTab:Build(body)
   self.tabs.auctions = FI.AuctionsTab:Build(body)
+  self.tabs.worth = FI.PortfolioTab:Build(body)
   -- The newest tab is built on its own: if it fails, the error is reported and the
   -- other tabs still work (an empty Ledger tab instead of a broken window).
   local built, ledger = pcall(function() return FI.LedgerTab:Build(body) end)
@@ -443,7 +516,7 @@ function UI:SetScale(scale)
 end
 
 function UI:ResetSize()
-  FI.db.size, FI.db.scale, FI.db.window = nil, nil, nil
+  FI.db.size, FI.db.scale, FI.db.window, FI.db.ahWindow = nil, nil, nil, nil
   if self.frame then
     self.frame:SetScale(1)
     self.frame:SetSize(math.min(self.WIDTH, (UIParent:GetWidth() or self.WIDTH) - 20), math.min(self.HEIGHT, (UIParent:GetHeight() or self.HEIGHT) - 20))
@@ -481,7 +554,12 @@ FI:On("FI_AH_OPEN", function()
   if not FI.settings.dock then return end
   local f = UI:Build()
   local ah = ahFrame()
-  if ah and ah:GetRight() then
+  local spot = FI.db.ahWindow
+  if spot and spot.point then
+    f:ClearAllPoints()
+    f:SetPoint(spot.point, UIParent, spot.relPoint, spot.x, spot.y)
+    f.docked = true
+  elseif ah and ah:GetRight() then
     local room = (UIParent:GetRight() or 0) - ah:GetRight()
     f:ClearAllPoints()
     if room >= f:GetWidth() * f:GetEffectiveScale() / UIParent:GetEffectiveScale() then
@@ -659,7 +737,7 @@ local CHECKS = {
   { "craft", "Overview", function(v) FI.CraftTab.view = v end }, { "craft", "Recipes", function(v) FI.CraftTab.view = v end },
   { "pnl", "Summary", function(v) FI.PnLTab.view = v end }, { "pnl", "Positions", function(v) FI.PnLTab.view = v end },
   { "ledger", "Trades", function(v) FI.LedgerTab.view = v end }, { "ledger", "By item", function(v) FI.LedgerTab.view = v end },
-  { "auctions" },
+  { "auctions" }, { "worth", "Characters", function(v) FI.PortfolioTab.view = v end }, { "worth", "Holdings", function(v) FI.PortfolioTab.view = v end },
 }
 
 function UI:CheckLayout()
@@ -669,14 +747,14 @@ function UI:CheckLayout()
   local f = self.frame
   local w, h, tab = f:GetWidth(), f:GetHeight(), self.current
   local views = { loot = FI.LootTab.view, craft = FI.CraftTab.view, pnl = FI.PnLTab.view, ledger = FI.LedgerTab.view,
-    lab = FI.LabTab.strategy, chart = FI.ChartTab.view, deals = FI.DealsTab.view }
+    lab = FI.LabTab.strategy, chart = FI.ChartTab.view, deals = FI.DealsTab.view, worth = FI.PortfolioTab.view }
   FI:Print("Checking the layout of every tab at the smallest window size...")
   self:Show(tab)
   f:SetSize(self.MIN_W, self.MIN_H)
   local found, n, i = {}, 0, 0
   local function finish()
     FI.LootTab.view, FI.CraftTab.view, FI.PnLTab.view, FI.LedgerTab.view = views.loot, views.craft, views.pnl, views.ledger
-    FI.LabTab.strategy, FI.ChartTab.view, FI.DealsTab.view = views.lab, views.chart, views.deals
+    FI.LabTab.strategy, FI.ChartTab.view, FI.DealsTab.view, FI.PortfolioTab.view = views.lab, views.chart, views.deals, views.worth
     f:SetSize(w, h)
     self:Show(tab)
     self.checking = nil
@@ -699,9 +777,9 @@ function UI:CheckLayout()
       local problems = self:FindLayoutProblems()
       for k, p in ipairs(problems) do
         n = n + 1
-        if k <= 8 then found[#found + 1] = "|cffffd100" .. where .. ":|r " .. p end
+        if k <= 8 then found[#found + 1] = "|c" .. FI.hex.gold .. where .. ":|r " .. p end
       end
-      if #problems > 8 then found[#found + 1] = ("|cffffd100%s:|r and %d more"):format(where, #problems - 8) end
+      if #problems > 8 then found[#found + 1] = ("|c%s%s:|r and %d more"):format(FI.hex.gold, where, #problems - 8) end
       step()
     end)
   end

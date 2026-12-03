@@ -15,6 +15,7 @@ FI.History = H
 ---@field d number[]?      market depth: flat price, quantity pairs, cheapest first
 ---@field dt integer?      when `d` was taken; only trusted when it equals `seen`
 ---@field seen integer?    last time it was listed
+---@field goneAt integer?  the scan after that which found none listed (Pack.lua: pack counts older than it don't count)
 ---@field adds integer?    points added since the history was last compacted
 ---@field n string?        cached name
 ---@field imported integer? newest point from Auctionator or seed
@@ -255,6 +256,35 @@ local function confirmRise(it, mkt, t, prevT)
   return was
 end
 
+-- Units that most likely SOLD between two full scans, from the order books (price,
+-- qty, ... cheapest first). Buyers buy the cheapest first, so a purchase takes units
+-- off the bottom of the book. Units gone from levels priced ABOVE what's now the
+-- cheapest listing weren't bought (a buyer would have taken the cheaper ones): they
+-- were cancelled or expired. Counting those as sales let a seller fake volume by
+-- posting and cancelling stock above the market, so they no longer count.
+-- nil when the books can't say (no depth from both scans).
+function H.BoughtFromDepth(prevD, prevQ, newD, qty)
+  if type(prevD) ~= "table" or not prevD[1] then return nil end
+  if qty == 0 then return prevQ end -- all gone: no cheaper listing stayed to say otherwise
+  if type(newD) ~= "table" or not newD[1] then return nil end
+  local floor = newD[1]
+  local now = {}
+  for i = 1, #newD, 2 do now[newD[i]] = (now[newD[i]] or 0) + newD[i + 1] end
+  local bought, covered, top = 0, 0, 0
+  for i = 1, #prevD, 2 do
+    local p, q = prevD[i], prevD[i + 1]
+    covered, top = covered + q, p
+    local gone = q - (now[p] or 0)
+    if gone > 0 and p <= floor then bought = bought + gone end
+  end
+  -- units beyond the 10 levels we keep: bought only if the whole book we saw is gone
+  -- (the cheapest listing now is above all of it)
+  if floor > top and prevQ > covered then
+    bought = bought + math.max(0, math.min(prevQ - covered, prevQ - qty - bought))
+  end
+  return math.min(bought, prevQ)
+end
+
 ---@param depth number[]?
 ---@param soon number[]? units about to run out, from Scanner.lua
 ---@return GT.Item
@@ -273,9 +303,13 @@ function H.Record(realm, itemID, now, mkt, minPrice, qty, listings, depth, soon)
     return it
   end
   if qty > 0 then mkt = confirmRise(it, mkt, now, h[n - 3]) end
-  local sold = scanSales(now, qty, it.seen, it.qty or 0)
-  if sold > 0 and it.xt == it.seen then
-    sold = math.max(0, sold - H.Expired(it.xs, it.xm, now - it.seen))
+  local prevT, prevQ = it.seen, it.qty or 0
+  local sold = scanSales(now, qty, prevT, prevQ)
+  if prevT and now > prevT and now - prevT <= 12 * 3600 then
+    -- The last real scan's book can distinguish purchases from listings pulled
+    -- above the cheapest price, even if a daily import came between the scans.
+    if it.dt == prevT then sold = H.BoughtFromDepth(it.d, prevQ, depth, qty) or sold end
+    if sold > 0 and it.xt == prevT then sold = math.max(0, sold - H.Expired(it.xs, it.xm, now - prevT)) end
   end
   it.xs, it.xm = soon and soon[1] or nil, soon and soon[2] or nil
   it.xt = soon and now or nil
@@ -293,6 +327,8 @@ function H.Record(realm, itemID, now, mkt, minPrice, qty, listings, depth, soon)
     it.min = nil
   end
   it.qty = qty
+  -- seen is the last scan that saw it listed; goneAt the scan that found none since
+  it.goneAt = qty == 0 and now or nil
   it.cnt = listings
   it.d = depth
   it.dt = depth and now or nil -- depth is only trusted from the scan that made it
@@ -488,7 +524,7 @@ function H.Span(it, now)
 end
 
 -- ---------------------------------------------------------------------------
--- The Goonberg Index: a chain-linked index of the realm's busiest trade goods,
+-- The Goonberg Index: a chain-linked index of the market's busiest trade goods,
 -- starting at 100. Each scan moves it by the weighted geometric average of those
 -- items' price changes since the previous scan (weights = gold traded over 7 days).
 -- Geometric, not arithmetic: a price going +25% then -20% is back where it was, and
@@ -863,7 +899,7 @@ function H.RecentValue(it, now, days)
   local v = {}
   for i, e in ipairs(list) do v[i] = e.value end
   table.sort(v)
-  return v[math.floor((#v + 1) / 2)]
+  return v[math.floor((#v + 1) / 2)], #v -- (and how many days it's from)
 end
 
 function H.FairValue(it, now)
