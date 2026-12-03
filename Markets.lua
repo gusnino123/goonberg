@@ -373,14 +373,14 @@ function M:Open()
   end
   if left and not left.realm.claimHint then
     left.realm.claimHint = true
-    FI:Print("Prices saved since the Nov 20 patch could be from more than one kind of realm, so they're set aside. If every %s character you've used since is on a %s realm, type /goon data claim.",
+    FI:Print("Prices saved since the Nov 20 patch could be from more than one ruleset, so they're set aside. If every %s character you've used since is on %s, type /goon data claim.",
       UnitFactionGroup("player"), M.Ruleset())
   end
 end
 
 -- /goon data claim
 function M:Claim()
-  if not M.Ruleset() then return FI:Print("This realm's kind isn't known yet. Set it first: /goon data normal, pvp, rp or rppvp.") end
+  if not M.Ruleset() then return FI:Print("Your ruleset isn't known yet. Set it first: /goon data normal, pvp, rp or rppvp.") end
   if FI.realmKey ~= M.Keys() then return FI:Print("Type /reload first, then /goon data claim.") end
   local moved = self:Gather(true)
   if moved == 0 then return FI:Print("There are no prices set aside.") end
