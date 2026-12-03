@@ -5,20 +5,25 @@
     tools/prices.py due <state.json.gz>           prints true when today's pack isn't out yet
     tools/prices.py pack <state.json.gz> <dir>    writes the data addons (one per market)
     tools/prices.py published <state.json.gz>     notes that today's pack went out
+    tools/prices.py site <state.json.gz> <dir>    writes the JSON feed for goonberg.io
 
 Run by .github/workflows/prices.yml. `collect` needs a free Blizzard API client
 (https://develop.battle.net/access/clients) in two environment variables:
     BLIZZARD_CLIENT_ID, BLIZZARD_CLIENT_SECRET
 Optional: REGIONS (default "us,eu"; kr and tw work too).
 
-Blizzard's terms (https://www.blizzard.com/en-us/legal/a2989b50-5f16-43b1-abec-2ae17cc09dd6)
-allow handing this data to players through a free app, for up to 30 days. So nothing
-older than KEEP_DAYS is kept, here or in the pack, which leaves a week for a copy that's
-left lying around (a cache, the GitHub release) to be thrown away; and the addon itself
-stops using anything over 28 days old. Snapshots are never stored: each one is boiled
-down to a price and a quantity per item.
+Blizzard's API terms (https://www.blizzard.com/en-us/legal/a2989b50-5f16-43b1-abec-2ae17cc09dd6)
+set the rules for this data. What we do: it's only handed to players, free, through the
+addon and the goonberg.io website, always credited to Blizzard's Game Data API, and never
+kept over 30 days. So nothing older than KEEP_DAYS is kept, here, in the pack or in the
+site feed, which leaves a week for a copy that's left lying around (a cache, the GitHub
+release, a feed file) to be thrown away; and the addon itself stops using anything over
+28 days old. Snapshots are never stored: each one is boiled down to a price and a
+quantity per item (and, for the site, its lowest price and the previous snapshot's price).
 """
+import calendar
 import base64
+import datetime
 import email.utils
 import gzip
 import json
@@ -138,20 +143,28 @@ def same_ruleset(x, ruleset):
 
 
 # --- one snapshot ------------------------------------------------------------------
+MARKET_JUMP = 1.5  # History.MARKET_JUMP
+
+
 def market_price(units):
     """units: [(unit price, quantity)]. The addon's own rule (History.MarketPrice): the
-    average unit price of the cheapest 15% of units, at least one."""
+    average unit price of the cheapest 15% of units, at least one, stopping at a price
+    jump over 1.5x (so one cheap listing under a wall doesn't average in the wall)."""
     units.sort()
     total = sum(q for _, q in units)
     want = max(1, math.ceil(total * 0.15))
     got = s = 0
+    last = None
     for p, q in units:
+        if got > 0 and p > last * MARKET_JUMP:
+            break
+        last = p
         take = min(q, want - got)
         s += p * take
         got += take
         if got >= want:
             break
-    return int(s / got + 0.5), total
+    return (int(s / got + 0.5) if got else 0), total
 
 
 def add_listings(listings, units):
@@ -161,11 +174,13 @@ def add_listings(listings, units):
         qty = a.get("quantity") or 1
         unit = a.get("unit_price") or (a.get("buyout") or 0) / qty  # a bid-only auction has no price
         if item and qty > 0 and unit > 0:
-            units.setdefault(int(item), []).append((unit, qty))
+            # whole copper, as the game lists them (a buyout split over a stack can leave a fraction)
+            units.setdefault(int(item), []).append((math.floor(unit + 0.5), qty))
 
 
 def snapshot(region, hid, token, since):
-    """-> ({item: (price, quantity)}, time, Last-Modified). Raises NotModified."""
+    """-> ({item: (price, quantity)}, time, Last-Modified, {item: lowest unit price}).
+    Raises NotModified."""
     ruleset, faction = HOUSES[hid]
     path = "/data/wow/ruleset/%d/auctions/%d" % (RULESET_IDS[ruleset], hid)
     data, headers = api(region, path, token, since)
@@ -182,14 +197,15 @@ def snapshot(region, hid, token, since):
     if not isinstance(commodities, list):
         commodities = ((api(region, path + "/commodities", token)[0]) or {}).get("auctions")
     add_listings(commodities, units)
-    prices = {}
+    prices, lows = {}, {}
     for item, u in units.items():
-        p, q = market_price(u)
+        p, q = market_price(u)  # (sorts u)
         if p > 0:
             prices[item] = (p, q)
+            lows[item] = int(u[0][0] + 0.5)
     modified = headers.get("Last-Modified")
     t = email.utils.parsedate_to_datetime(modified).timestamp() if modified else time.time()
-    return prices, int(t), modified
+    return prices, int(t), modified, lows
 
 
 # --- the state: per house, the closed days, today's samples and the latest snapshot ----
@@ -198,6 +214,8 @@ def snapshot(region, hid, token, since):
 #   day     the day (UTC) `today` belongs to
 #   today   {item: [price, quantity, price, quantity...]}
 #   hist    {item: "day,price,qty;day,price,qty"} base36, oldest first
+#   low     {item: lowest unit price} in the latest snapshot (the site feed only)
+#   pt, prev  the snapshot before the latest: its time and {item: price} (the site's 1h change)
 def load(path):
     if not os.path.exists(path):
         return {"v": 3, "houses": {}}
@@ -272,12 +290,15 @@ def close_day(house):
     house["today"] = {}
 
 
-def add_snapshot(house, prices, t, modified):
+def add_snapshot(house, prices, t, modified, lows=None):
     day = t // SLOT
     if house.get("day") is not None and day != house["day"]:
         close_day(house)
     house["day"] = day
     prune(house, day)
+    if house.get("t") and house.get("now"):
+        house["pt"], house["prev"] = house["t"], {i: v[0] for i, v in house["now"].items()}
+    house["low"] = {str(i): v for i, v in (lows or {}).items()}
     house["t"], house["lm"] = t, modified
     house["now"] = {str(i): [p, q] for i, (p, q) in prices.items()}
     for item, (p, q) in prices.items():
@@ -308,7 +329,7 @@ def collect(path):
         label = "%s %d (%s %s)" % (region.upper(), hid, ruleset, faction)
         house = state["houses"].setdefault(key, {"today": {}, "hist": {}, "now": {}})
         try:
-            prices, t, modified = snapshot(region, hid, token, house.get("lm"))
+            prices, t, modified, lows = snapshot(region, hid, token, house.get("lm"))
         except NotModified:
             log(label + ": no change")
             ok += 1
@@ -327,7 +348,7 @@ def collect(path):
             log("::warning::%s: only %d items (%d last time), skipped" % (label, len(prices), len(house["now"])))
             failed += 1
             continue
-        add_snapshot(house, prices, t, modified)
+        add_snapshot(house, prices, t, modified, lows)
         log("%s: %d items" % (label, len(prices)))
         ok += 1
     save(path, state)
@@ -426,6 +447,235 @@ def pack(path, out_dir):
     return 0
 
 
+# --- the goonberg.io feed ----------------------------------------------------------------
+SITE_FORMAT = 1
+SITE_ITEMS = 300    # per market: the most gold listed (price x quantity)...
+SITE_MOVERS = 50    # ...plus the biggest 24-hour movers among items listed in some depth
+MOVER_MIN_QTY = 20
+CREDIT = "Auction data from Blizzard Entertainment's Game Data API"
+
+
+def iso(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def site_key(region, ruleset, faction):
+    return "%s-%s-%s" % (region, ruleset.lower().replace(" ", "-"), faction.lower())
+
+
+def site_label(region, ruleset, faction):
+    return "%s · %s · %s" % (region.upper(), ruleset, "Neutral AH" if faction == "Neutral" else faction)
+
+
+def pct(ref, cur):
+    return round((cur - ref) / ref * 100, 1) if ref and ref > 0 and cur > 0 else None
+
+
+CHANGE_MIN_QTY = 5  # a change needs this many listed, then and now: under that, one troll auction
+                    # stands in for the market. (No cap on the size of a move: most moves over
+                    # threefold hold at the new price. A price that isn't the market's is an outlier.)
+
+
+def change(then, price, qty):
+    """The % change from an earlier (price, quantity) to now, or None when it would only
+    measure a mislisting: one troll auction standing in for the market at either end
+    (under CHANGE_MIN_QTY listed)."""
+    if not then or qty < CHANGE_MIN_QTY:
+        return None
+    ref, ref_qty = then
+    if ref <= 0 or price <= 0 or (ref_qty is not None and ref_qty < CHANGE_MIN_QTY):
+        return None
+    return pct(ref, price)
+
+
+OUTLIER = 10.0      # a price over 10x away from the item's usual price is an outlier
+OUTLIER_DAYS = 7    # ...the usual price being the median of its last week of 6-hour slots
+OUTLIER_MIN_POINTS = 3
+
+
+# Until 2 December 2026 the collector kept one price a day, by an older rule; upgrade() set
+# each at its day's midday slot. Some are 10-20x under every 6-hour price since, so the feed
+# doesn't work out a change or a usual price from them. (They age out of the history anyway.)
+DAILY_UNTIL = calendar.timegm((2026, 12, 2, 12, 0, 0)) // SLOT
+
+
+def usual_price(entries, t):
+    """The item's usual price: the median of its 6-hour slots of the last OUTLIER_DAYS
+    days (the current slot not counted), or None with under OUTLIER_MIN_POINTS of them."""
+    first = t // SLOT - OUTLIER_DAYS * SLOTS_PER_DAY
+    prices = [p for d, p, _ in entries if first <= d < t // SLOT]
+    return int(median(prices) + 0.5) if len(prices) >= OUTLIER_MIN_POINTS else None
+
+
+def is_outlier(price, usual):
+    return bool(usual) and not 1 / OUTLIER <= price / usual <= OUTLIER
+
+
+def price_back(entries, t, back):
+    """The (price, quantity) of the last 6-hour slot that ended by t - back, or the slot before it (for
+    a week back, any of that day's slots: the backfill has one a day): a real price from
+    at least that long ago, never a later one standing in."""
+    want = (t - back) // SLOT - 1
+    reach = SLOTS_PER_DAY if back >= 7 * DAY else 2
+    found = None
+    for d, p, q in entries:
+        if want - reach < d <= want:
+            found = (p, q)
+    return found
+
+
+INDEX_NAME = "Goonberg Index"
+INDEX_SIZE = 25        # the same basket size as in game (History.lua)...
+INDEX_MIN_QTY = 20     # ...each with 20+ listed in both slots
+INDEX_CLAMP = (0.8, 1.25)  # one item's step is capped at -20%/+25%, as in game
+INDEX_MAX_WEIGHT = 0.10    # and here no item weighs more than 10% of a step
+INDEX_MIN_POINTS = 8
+
+
+def goonberg_index(house, hist):
+    """The Goonberg Index, worked out the way the addon does (History.lua), from the
+    6-hour slots: it starts at 100, and each step moves it by the weighted geometric
+    mean of the price changes of the 25 busiest items priced in both slots (20+ listed
+    in both, each move capped at -20%/+25%). The addon weighs by gold sold in a week;
+    Blizzard's data has no sales, so here it's gold listed, taken from both slots so the
+    basket doesn't lean toward items that were briefly overpriced (at most 10% each). The last
+    point is the current slot so far. None with fewer than INDEX_MIN_POINTS points."""
+    series = {item: {d: (p, q) for d, p, q in entries} for item, entries in hist.items()}
+    day = house.get("day")
+    if day is not None:
+        for item, samples in house["today"].items():
+            if samples:
+                series.setdefault(item, {})[day] = day_value(samples)
+    slots = sorted({d for s in series.values() for d in s})
+    if len(slots) < INDEX_MIN_POINTS:
+        return None
+    lo, hi = INDEX_CLAMP
+    value, points, members = 100.0, [[slots[0] * SLOT, 100.0]], 0
+    for a, b in zip(slots, slots[1:]):
+        cands = []
+        for item, s in series.items():
+            pa, pb = s.get(a), s.get(b)
+            if pa and pb and pa[0] > 0 and pb[0] > 0 and pa[1] >= INDEX_MIN_QTY and pb[1] >= INDEX_MIN_QTY:
+                cands.append((math.sqrt(pa[0] * pa[1] * pb[0] * pb[1]), int(item), pb[0] / pa[0]))  # (both slots: no lean)
+        cands.sort(key=lambda c: (-c[0], c[1]))
+        cands = cands[:INDEX_SIZE]
+        members = len(cands)
+        if cands:
+            cap = sum(w for w, _, _ in cands) * INDEX_MAX_WEIGHT
+            num = den = 0.0
+            for w, _, r in cands:
+                w = min(w, cap)
+                num += w * math.log(min(hi, max(lo, r)))
+                den += w
+            value *= math.exp(num / den)
+        points.append([b * SLOT, round(value, 2)])
+    back = {s: v for (s, v) in zip(slots, (p[1] for p in points))}
+    ref = back.get(slots[-1] - SLOTS_PER_DAY)
+    return {
+        "name": INDEX_NAME, "value": points[-1][1],
+        "c24": round((points[-1][1] - ref) / ref * 100, 1) if ref else None,
+        "members": members, "series": points,
+    }
+
+
+SEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Seed", "Data.lua")
+BACKFILL_SOURCE = "Goonberg players' own scans"
+
+
+def seed_name(region, ruleset, faction):
+    """The addon's name for a market ("US PvP - Horde", "US PvP - Neutral AH")."""
+    return "%s %s - %s" % (region.upper(), ruleset, "Neutral AH" if faction == "Neutral" else faction)
+
+
+def backfill(hist, seed, first):
+    """Fills the days before Blizzard's data starts with the addon's seed: players' own
+    scans, one price a day, set in the middle slot of its day. Only for the feed's files:
+    it's never saved with the collected history. -> the first collected slot, or None."""
+    start = min((d for entries in hist.values() for d, _, _ in entries), default=None)
+    if not seed or start is None:
+        return None
+    added = False
+    for item, days in seed.items():
+        old = [(d * SLOTS_PER_DAY + 2, p, q) for d, (p, q) in sorted(days.items())
+               if p > 0 and first <= d * SLOTS_PER_DAY + 2 < start]
+        if old:
+            hist[str(item)] = old + hist.get(str(item), [])
+            added = True
+    return start if added else None
+
+
+def market_json(key, label, house, seed=None):
+    t = house["t"]
+    first = t // SLOT - KEEP_SLOTS + 1  # (never anything over KEEP_DAYS old)
+    hist = {}
+    for item, text in house["hist"].items():
+        hist[item] = [(int(d, 36), int(p, 36), int(q, 36)) for d, p, q in (e.split(",") for e in text.split(";")) if int(d, 36) >= first]
+    daily = {(item, d) for item, entries in hist.items() for d, _, _ in entries if d <= DAILY_UNTIL}
+    filled = backfill(hist, seed, first)
+    lows, prev = house.get("low") or {}, house.get("prev") or {}
+    hour_ok = house.get("pt") and 1800 <= t - house["pt"] <= 2 * 3600
+    rows, listed = [], 0
+    for item, (p, q) in house["now"].items():
+        if p <= 0 or q <= 0:
+            continue
+        listed += q
+        h = [e for e in hist.get(item, []) if (item, e[0]) not in daily]
+        # A price far from the item's usual one (a troll auction, or a few stragglers under
+        # a wall selling out) is marked, and no change is worked out from or to it.
+        usual = usual_price(h, t)
+        odd = is_outlier(p, usual)
+
+        def since(back):
+            then = price_back(h, t, back)
+            return None if odd or not then or is_outlier(then[0], usual) else change(then, p, q)
+
+        rows.append({
+            "id": int(item), "name": None, "cat": None, "price": p, "low": lows.get(item), "qty": q,
+            "usual": usual, "outlier": odd,
+            "c1": change((prev.get(item), None), p, q) if hour_ok and prev.get(item) and not odd else None,
+            "c24": since(DAY),
+            "c7": since(7 * DAY),
+            "sold": None,
+        })
+    # (an outlier ranks by its usual price, so one 400g troll auction isn't a deep market)
+    gold = lambda r: (r["usual"] if r["outlier"] else r["price"]) * r["qty"]
+    rows.sort(key=lambda r: (-gold(r), r["id"]))
+    keep = rows[:SITE_ITEMS]
+    movers = sorted((r for r in rows[SITE_ITEMS:] if r["c24"] is not None and r["qty"] >= MOVER_MIN_QTY),
+                    key=lambda r: (-abs(r["c24"]), r["id"]))
+    keep += movers[:SITE_MOVERS]
+    return {
+        "format": SITE_FORMAT, "key": key, "label": label, "updated": iso(t),
+        "index": goonberg_index(house, hist),
+        "backfill": {"source": BACKFILL_SOURCE, "until": iso(filled * SLOT)} if filled else None,
+        "summary": {"listed": listed, "traded": None},
+        "items": keep,
+    }
+
+
+def site(path, out_dir):
+    state, now, entries = load(path), time.time(), []
+    import seedlib
+    seeds = seedlib.read_seed(SEED)
+    folder = os.path.join(out_dir, "v1", "market")
+    os.makedirs(folder, exist_ok=True)
+    for state_key, region, _, ruleset, faction in markets(regions()):
+        house = state["houses"].get(state_key) or {}
+        key, label = site_key(region, ruleset, faction), site_label(region, ruleset, faction)
+        if not house.get("t") or now - house["t"] > 2 * DAY or not house.get("now"):
+            continue  # (the upload deletes its old file)
+        doc = market_json(key, label, house, seeds.get(seed_name(region, ruleset, faction)))
+        with open(os.path.join(folder, key + ".json"), "w", encoding="utf-8", newline="\n") as f:
+            json.dump(doc, f, separators=(",", ":"), ensure_ascii=False)
+        entries.append({"key": key, "region": region, "ruleset": ruleset.lower().replace(" ", "-"),
+                        "faction": faction.lower(), "label": label, "updated": iso(house["t"])})
+        log("%s: %d items" % (key, len(doc["items"])))
+    with open(os.path.join(out_dir, "v1", "markets.json"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"format": SITE_FORMAT, "generated": iso(now), "credit": CREDIT, "markets": entries},
+                  f, separators=(",", ":"), ensure_ascii=False)
+    return 0
+
+
 def due(path):
     now = time.gmtime()
     out = load(path).get("published") != int(time.time()) // DAY and now.tm_hour >= PUBLISH_HOUR
@@ -441,7 +691,7 @@ def published(path):
 
 
 def main(argv):
-    commands = {"collect": (collect, 1), "due": (due, 1), "pack": (pack, 2), "published": (published, 1)}
+    commands = {"collect": (collect, 1), "due": (due, 1), "pack": (pack, 2), "published": (published, 1), "site": (site, 2)}
     fn, n = commands.get(argv[0] if argv else "", (None, 0))
     if not fn or len(argv) != n + 1:
         print(__doc__.split("\n\n")[1])
