@@ -35,8 +35,8 @@ read_globals = {
   -- Frames
   "CreateFrame", "UIParent", "Minimap", "GameTooltip", "ItemRefTooltip", "ShoppingTooltip1",
   "DEFAULT_CHAT_FRAME", "UISpecialFrames", "GameTooltip_Hide", "ChatEdit_InsertLink",
-  "GetCursorPosition", "IsMouseButtonDown", "IsModifiedClick", "IsShiftKeyDown",
-  "InCombatLockdown", "PlaySound", "Screenshot",
+  "GetCursorPosition", "IsMouseButtonDown", "IsModifiedClick", "IsShiftKeyDown", "IsControlKeyDown",
+  "InCombatLockdown", "PlaySound", "StopSound", "Screenshot",
 
   -- Blizzard templates and their helpers (the native look)
   "C_XMLUtil", "DoesTemplateExist", "GameFontNormal", "GameFontHighlight",
@@ -45,7 +45,7 @@ read_globals = {
   "GetNumGuildMembers", "GetGuildRosterInfo", "ChatFrame_AddMessageEventFilter", "C_GuildInfo", "GuildRoster",
 
   -- Player, realm, chat
-  "UnitName", "UnitExists", "UnitGUID", "UnitFactionGroup", "GetRealmName", "GetCurrentRegion",
+  "UnitName", "UnitOnTaxi", "UnitExists", "UnitGUID", "UnitFactionGroup", "GetRealmName", "GetCurrentRegion",
   "GetRealZoneText", "GetInstanceInfo", "IsInGuild", "SendChatMessage", "GetTime",
 
   -- Items, bags, cursor, spells
@@ -57,7 +57,7 @@ read_globals = {
   -- Auction House (modern and classic APIs)
   "QueryAuctionItems", "CanSendAuctionQuery", "GetNumAuctionItems", "GetAuctionItemInfo",
   "BrowseName", "AuctionFrameBrowse_Search",
-  "GetOwnerAuctionItems", "GetAuctionItemTimeLeft", "ChatTypeInfo", "PostAuction", "CalculateAuctionDeposit", "NUM_CHAT_WINDOWS", "AuctionHouseFrame",
+  "GetOwnerAuctionItems", "GetAuctionItemTimeLeft", "ChatTypeInfo", "PostAuction", "CalculateAuctionDeposit", "NUM_CHAT_WINDOWS", "AuctionHouseFrame", "JoinTemporaryChannel", "JoinPermanentChannel", "LeaveChannelByName", "GetChannelName", "ChatFrame_RemoveChannel",
   "GetMouseFoci", "GetMouseFocus", "GetMoney", "WorldFrame", "IsAltKeyDown", "IsMouseButtonDown",
   "WOW_PROJECT_ID", "WOW_PROJECT_MAINLINE",
   "GetAuctionSellItemInfo", "GetAuctionItemLink", "ClickAuctionSellItemButton",

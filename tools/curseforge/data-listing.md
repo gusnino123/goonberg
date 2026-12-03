@@ -31,7 +31,7 @@ Everything below the line (with formatting, ready to copy from a browser: `data-
 - **Your scans stay on top.** Anything you or your guild scan later wins.
 - **Nothing is kept.** The prices sit beside your own history and are never saved into it. Goonberg stops using them after 28 days, so keep this updated.
 
-`/goon data` shows what's loaded and how old it is; `/goon data off` turns it off. If it says it doesn't know your kind of realm, type `/goon data normal`, `pvp`, `rp` or `rppvp` once.
+`/goon data` shows what's loaded and how old it is; `/goon data off` turns it off. If it says it doesn't know your ruleset, type `/goon data normal`, `pvp`, `rp` or `rppvp` once.
 
 **Source: Blizzard Entertainment's Game Data API.** The prices belong to Blizzard Entertainment and are provided as is, without any warranty, for your own use with Goonberg Terminal. Goonberg Data is free. It is not affiliated with or endorsed by Blizzard Entertainment.
 

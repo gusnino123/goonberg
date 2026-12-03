@@ -259,10 +259,8 @@ function T:Refresh()
   local res = LB.results
   local realm = FI:Realm()
   local packed = FI.Pack:Items(realm)
-  local function current(job)
-    return job and job.key == key and job.market == realm and job.scan == realm.lastScan and job.pack == packed
-  end
-  if not current(LB.running or res) then
+  local job = LB.running or res
+  if not job or job.key ~= key or job.market ~= realm or job.scan ~= realm.lastScan or job.pack ~= packed then
     LB:Run(o)
     LB.running.key, LB.running.market, LB.running.scan, LB.running.pack = key, realm, realm.lastScan, packed
   end

@@ -15,6 +15,7 @@ local DAY = 86400
 local CUT = 0.05 -- the AH's cut: set for the market at the start of each test (FI:CutRate)
 LB.LOOKBACK = 60 * DAY   -- history used
 LB.MIN_DAYS = 7          -- an item needs this many days of prices to be tested
+LB.FILTER_DAYS = 14      -- an odd day is judged against the median of this many days before it
 LB.MIN_TRADES = 3        -- a result needs this many trades to be shown (two can be luck)
 LB.UNDERCUT = 0.03       -- every sale is taken 3% under the day's price: you get undercut
 LB.MIN_WIN = 0.6         -- ...and to have made money on this share of them (one lucky week isn't a pattern)
@@ -38,7 +39,8 @@ function LB:Series(itemID, now)
   now = now or time()
   local realm = FI:Realm()
   local raw = realm and realm.items[itemID]
-  local it = FI.Pack:Walk(realm, itemID, raw, now - self.LOOKBACK)
+  -- (two weeks more than the test, for the first days' "usual price" below)
+  local it = FI.Pack:Walk(realm, itemID, raw, now - self.LOOKBACK - self.FILTER_DAYS * DAY)
   if not it or not it.h then return nil end
   CUT = FI:CutRate() -- (the Profile tab tests without a Run)
   local tz = tzOffset(now)
@@ -47,21 +49,33 @@ function LB:Series(itemID, now)
   -- (0 until a post of yours has taught Goonberg the deposit rate)
   local s = { days = {}, price = {}, sold = {}, dep = FI.Auctions and FI.Auctions:DepositEach(itemID) or 0 }
   local from = now - self.LOOKBACK
-  local all = {}
+  -- A day priced by one odd listing (3x or a third of the usual) would make a fake
+  -- "pattern": those days are left out. "Usual" is the median of the two weeks before
+  -- that day, never of days after it: a replay can't know what came later (a whole
+  -- period's median let a crash next month decide which days count this month).
+  -- Days left out still count toward later days' usual price, so a lasting move
+  -- becomes the new normal after a while instead of being thrown out for good.
+  local closes = {}
   for _, c in ipairs(list) do
-    if c.t >= from and c.c and c.c > 0 then all[#all + 1] = c.c end
-  end
-  if #all == 0 then return s end
-  -- a day priced by one odd listing (3x or a third of the usual) would make a fake
-  -- "pattern": those days are left out
-  table.sort(all)
-  local med = all[math.floor((#all + 1) / 2)]
-  for _, c in ipairs(list) do
-    if c.t >= from and c.c and c.c > 0 and c.c <= med * 3 and c.c >= med / 3 then
+    if c.c and c.c > 0 then
       local d = math.floor((c.t + tz) / DAY)
-      s.days[#s.days + 1] = d
-      s.price[d] = c.c
-      s.sold[d] = c.v
+      if c.t >= from then
+        local prior = {}
+        for k = d - self.FILTER_DAYS, d - 1 do
+          if closes[k] then prior[#prior + 1] = closes[k] end
+        end
+        local med
+        if #prior > 0 then
+          table.sort(prior)
+          med = prior[math.floor((#prior + 1) / 2)]
+        end
+        if not med or (c.c <= med * 3 and c.c >= med / 3) then
+          s.days[#s.days + 1] = d
+          s.price[d] = c.c
+          s.sold[d] = c.v
+        end
+      end
+      closes[d] = c.c
     end
   end
   return s
@@ -332,13 +346,14 @@ function LB:Run(opts)
     extra = craftMats(realm)
   end
   local ids = {}
+  -- items Goonberg Data has prices for are tested too, even ones you never scanned
+  -- (their history comes from the pack; each still needs LB.MIN_DAYS days to count)
   local packed = FI.Pack:Items(realm) or {}
   for id in pairs(packed) do
-    if self:InBasket(id, opts.basket, extra) then ids[#ids + 1] = id end
+    if type(id) == "number" and self:InBasket(id, opts.basket, extra) then ids[#ids + 1] = id end
   end
   for id, it in pairs(realm.items) do
-    if not packed[id] and it.h and #it.h >= FI.History.STRIDE * self.MIN_DAYS
-      and self:InBasket(id, opts.basket, extra) then
+    if not packed[id] and it.h and #it.h >= FI.History.STRIDE * self.MIN_DAYS and self:InBasket(id, opts.basket, extra) then
       ids[#ids + 1] = id
     end
   end
@@ -358,10 +373,10 @@ function LB:Coverage()
       if not last or t > last then last = t end
     end
   end
-  local packTime = FI.Pack:Time(realm)
-  if packTime then
-    first = math.min(first or packTime, packTime)
-    last = math.max(last or packTime, packTime)
+  -- and the days Goonberg Data covers
+  local packT = FI.Pack:Time(realm)
+  if packT then
+    first, last = math.min(first or packT, packT), math.max(last or packT, packT)
     for day in pairs(FI.Pack:Days(realm)) do first = math.min(first, day * DAY) end
   end
   if not first then return 0 end
