@@ -2,7 +2,7 @@
 
 **A trading terminal for the Auction House.** Built for World of Warcraft: Forever.
 
-Goonberg Terminal turns the Auction House into a stock market screen: candlestick price charts, market depth, price alerts, a market overview with the realm's biggest movers, a deal finder, crafting profit for your professions, a P&L card for your trading, and AH value on every item you hover. Your guild shares its scans, so prices stay fresh even when you're nowhere near an auctioneer.
+Goonberg Terminal turns the Auction House into a stock market screen: candlestick price charts, market depth, price alerts, a market overview with the biggest movers, a deal finder, crafting profit for your professions, a P&L card for your trading, and AH value on every item you hover. Your guild shares its scans, so prices stay fresh even when you're nowhere near an auctioneer.
 
 Type **`/goon`** in game to open it, or click the gold coin button on your minimap.
 
@@ -42,7 +42,7 @@ Only your own scans are sent, nothing is relayed twice, and price data is only a
 
 **About "est. sold":** the game doesn't show sales. Goonberg counts units that disappear between two scans close together. Your scans read how long each auction has left, so units that were about to run out are taken as expired, not sold. A dip that's back by the next scan (within 3 hours) is a scan that missed listings, not sales, and isn't counted, and a listing cancelled and reposted between two scans counts nothing. Cancelled listings still count, and so do expiries between guildmates' scans (they don't send time left), so treat it as an upper bound.
 
-**The Goonberg Index** is one number for your realm's market. It starts at 100 and moves with the average price change of the 25 most-traded trade goods (deep, liquid markets only; no gear), weighted by gold traded, like a stock index. It uses the geometric average, so +25% then -20% lands back where it started instead of drifting up on noise.
+**The Goonberg Index** is one number for your market (your region, ruleset and faction, or the neutral AH). It starts at 100 and moves with the average price change of the 25 most-traded trade goods (deep, liquid markets only; no gear), weighted by gold traded, like a stock index. It uses the geometric average, so +25% then -20% lands back where it started instead of drifting up on noise.
 
 **The market price** is the average of the cheapest 15% of units listed, but it stops at a jump: a listing over 1.5x the one before it, and everything above it, isn't counted. So a wall of overpriced listings can't push the price up without anything selling. A wall priced just under that jump still could, so a rise of over 25% has to show in two scans in a row (yours or a guildmate's) before it counts: a wall posted for one scan and pulled doesn't move the price. Drops count at once.
 
@@ -72,7 +72,7 @@ Listings in the latest scan you can buy and make money on:
 
 Each deal shows **Buy at** (the cheapest listing), **Sell for** (what you'd get per item: after the AH cut when you relist on the AH, or the full price from a vendor), **profit per item**, its **7d price** (orange on a flip whose price fell 15%+ this week: maybe a falling price, not a bargain), how many **units** are listed under the deal price and the **total** profit on all of them, plus how fast it sells (green when sales are picking up, red when they're slowing). Hover for the margin, the full math and the deposit to relist (learned from your own posts: back when it sells, lost if it expires).
 
-Pick a minimum margin of **5%, 10%, 20% or 50%** after the AH cut (5% shows everything worth doing). Set **Sold/day** to 1+, 5+, 20+ or 50+ to skip thin items that are hard to judge and to sell again. Sort by total, per item, margin or sales. **Click** a deal to search for it on the open Auction House, **right-click** for its chart, hover for the full math.
+Pick a minimum margin of **5%, 10%, 20% or 50%** after the AH cut (5% shows everything worth doing). Set **Sold/day** to 1+, 5+, 20+ or 50+ to skip thin items that are hard to judge and to sell again. Pick a **Category** (Herb, Cooking, Cloth, Metal & Stone, Consumable, Armor...) to see only those: it lists the categories the deals are in, with how many, and is remembered between sessions. Disenchant deals sit under their gear's category (Armor, Weapon), not their materials'. Sort by total, per item, margin or sales. **Click** a deal to search for it on the open Auction House, **right-click** for its chart, hover for the full math.
 
 **Resets** (the Deals tab's second view): thin markets you could buy out and relist higher, found during each full scan from every listing. Goonberg buys (on paper) everything under 80% of the item's usual price (its 14-day price, or its last 3 days' if lower, so a crash doesn't look like a bargain), relists at that price or just under the cheapest listing left, and shows the **cost**, the **est. profit**, and how many **days** they'd take to sell back. Est. profit is what sells back in 7 days at its est. sales a day, after the AH cut, minus the deposits lost relisting the rest each day; units left over count at what you paid. Items with no sales seen show "-". Hover for the best case (every unit sells) and the deposit. Limit what you spend and how long you'd wait. Est. sold can still count cancelled listings, and others may relist cheap: only spend what you can hold.
 
@@ -135,7 +135,7 @@ Test trading ideas on past prices, then rank the items they worked on.
 - Recipes are learned when you open each profession window once. Vendor prices (vials, thread...) are learned when you open a vendor, so reagents use the cheaper of the vendor and the AH.
 
 ### Auctions
-Everything you have up, with prices, bids and when each auction ends, even after you leave the AH. **Mail on the way** lists the gold and returned items heading to your mailbox and when they arrive. When one of your auctions sells, the game's chat line says how many and for how much (`/goon sales off` to stop).
+Everything you have up, with prices, bids and when each auction ends, even after you leave the AH. **Mail on the way** lists the gold and returned items heading to your mailbox and when they arrive. When one of your auctions sells, chat says how many went and for how much: in place of the game's line, or right after it where the game prints its line straight to chat (`/goon sales off` to stop).
 
 ### P&L
 A shareable profit card for **Today, 7 days, 30 days or All time**: net profit, ROI (when you flip), sold, bought, the AH cut, your best item and what your bags are worth, with a goblin on a pile of gold. **Share in chat** posts it to your guild; **Screenshot** saves the screen. Trades are read from your AH mail invoices, so open a mailbox to update it.
@@ -184,6 +184,7 @@ Every command starts with `/goon` (or `/goonberg`). Wherever a command takes an 
 | `/goon2` or `/goon craft` | Crafting profit for your professions |
 | `/goon pnl` | Your profit and loss card |
 | `/goon ledger` | The ledger you share with a partner |
+| `/goon skin goonberg` / `classic` | The window's look: goonberg.io's terminal (black, amber, IBM Plex Mono), or the game's own. Shows after a `/reload`; also under Options |
 
 ### Scanning and data
 | Command | What it does |
@@ -192,8 +193,8 @@ Every command starts with `/goon` (or `/goonberg`). Wherever a command takes an 
 | `/goon scan` | Full Auction House scan now (the AH must be open; once per 15 minutes) |
 | `/goon data` (or `/goon market`) | The daily Blizzard prices: which market, how many items, how old |
 | `/goon data off` / `on` | Stop or restart using them |
-| `/goon data pvp` (`normal`, `rp`, `rppvp`, `auto`) | Say which kind of realm this character is on, only if the game doesn't. You only ever see your own ruleset's prices |
-| `/goon data claim` | Use prices saved after Nov 20 (before this was fixed), set aside because they could be from more than one kind of realm. Only if all your characters of this faction are on one |
+| `/goon data pvp` (`normal`, `rp`, `rppvp`, `auto`) | Say which ruleset this character is on, only if the game doesn't. You only ever see your own ruleset's prices |
+| `/goon data claim` | Use prices saved after Nov 20 (before this was fixed), set aside because they could be from more than one ruleset. Only if all your characters of this faction are on one |
 | `/goon import` | Pull price history from Auctionator now |
 | `/goon import off` / `on` | Stop or restart the automatic Auctionator import at login |
 | `/goon tsm` | TradeSkillMaster prices: on or off, and which one is used |
@@ -282,7 +283,7 @@ Prices can be written `3g50s`, `3g 50s 20c`, `75s`, `20c` or just `3.5` (gold).
 | Command | What it does |
 |---|---|
 | `/goon autoscan on` / `off` | Scan automatically when the AH opens and every 15 minutes while it's open |
-| `/goon dock on` / `off` | Open the terminal beside the AH when you visit it |
+| `/goon dock on` / `off` | Open the terminal at the AH when you visit it: beside it, or wherever you last moved it there |
 | `/goon sound on` / `off` | Sound when an alert fires |
 | `/goon tooltip on` / `off` | Goonberg lines in item tooltips |
 | `/goon options` | Pick which lines Goonberg adds to tooltips (also the Options button in the window) |
@@ -305,7 +306,7 @@ Prices can be written `3g50s`, `3g 50s 20c`, `75s`, `20c` or just `3.5` (gold).
 - **Alerts only fire on live scans** (yours or a guildmate's), never on catch-up or imported data, which can be out of date.
 - **Auctionator is optional.** Goonberg does its own scanning; Auctionator only adds history you already have.
 - **TSM is optional too.** TSM keeps one current price per item, not a history, so it fills gaps but doesn't add to charts. Its auction prices come from the TSM desktop app; without it, TSM only knows vendor prices and its own scans.
-- Data is saved per realm and faction, and the P&L per character.
+- Prices are saved per market (region, ruleset and faction; the neutral AH apart), and the P&L per character.
 
 ## Feedback
 
@@ -357,22 +358,51 @@ It needs, in the repository's Settings > Secrets and variables > Actions:
 - **Publish straight away:** run it by hand with **publish** ticked.
 - **Hourly for real:** GitHub's own schedule runs late. An outside timer can start the workflow instead, with a token that can only run this repository's workflows (`POST /repos/<owner>/<repo>/actions/workflows/prices.yml/dispatches` with `{"ref":"main"}`).
 
+### The goonberg.io feed (for maintainers)
+
+Every hour the workflow also runs `tools/prices.py site`, which writes a small JSON feed for the goonberg.io website, and uploads it to a public Cloudflare R2 bucket:
+
+- `v1/markets.json`: every market with fresh data (key such as `us-normal-horde` or `us-pvp-neutral`, label, last update) and the Blizzard credit line.
+- `v1/market/<key>.json`: that market's top 300 items by gold listed (price x quantity), plus up to 50 big 24-hour movers. Price, lowest price, quantity and the 1-hour, 24-hour and 7-day change. `usual` is the item's usual price (the median of its last week of 6-hour prices) and `outlier` is true when the price now is over 10x away from it: a troll auction, or a few cheap stragglers selling out under a wall. No change is worked out from or to an outlier, and it ranks by its usual price. The once-a-day prices kept until 2 December 2026 (an older rule, often far under the 6-hour prices since) aren't used for changes or the usual price. A change is only given when it measures the market: 5 or more listed then and now (one troll auction would otherwise read as +80,000%). There is no cap on the size of a move: most moves over threefold hold at the new price. Anything that can't be worked out honestly is `null`: names, categories, sales and gold traded (Blizzard's auction data has no names, item classes or sales).
+- The **Goonberg Index**, worked out the way the addon does: from 100, each 6-hour step moves it by the weighted geometric mean of the price changes of the 25 busiest items (20+ listed in both slots, each move capped at -20%/+25%). The addon weighs by gold sold; Blizzard's data has no sales, so the feed weighs by gold listed in both slots (at most 10% each). It needs 8 slots of history.
+- **Backfill:** for the days before Blizzard's data starts, a market's history comes from the addon's seed (`Seed/Data.lua`, players' own scans, one price a day), so its 7-day changes and index work from day one. It's only used in the feed's files, never saved with Blizzard's history, and the market file says so in `backfill` (`source`, and `until`: when Blizzard's data takes over). Markets without seed data have `backfill: null`.
+
+The market files go up first and `markets.json` last; files of markets that are gone are deleted. Without the settings below the step does nothing.
+
+| Name | Kind | What |
+|---|---|---|
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | secrets | an R2 API token with **Object Read & Write** on the bucket only (R2 > Manage API tokens) |
+| `R2_ACCOUNT_ID` | variable | your Cloudflare account id (R2's overview page) |
+| `R2_BUCKET` | variable | the bucket's name, default `goonberg-data` (optional) |
+
+Setting up the bucket in the Cloudflare dashboard (R2 > the bucket > Settings):
+
+1. **Make it public through a custom domain:** Custom Domains > Connect Domain > `data.goonberg.io` (the zone must be on the same Cloudflare account). Leave the `r2.dev` address off.
+2. **CORS policy**, so the site can read it:
+   ```json
+   [{"AllowedOrigins": ["https://goonberg.io", "https://www.goonberg.io", "http://localhost:8792"], "AllowedMethods": ["GET", "HEAD"], "AllowedHeaders": ["*"], "MaxAgeSeconds": 3600}]
+   ```
+3. **Lifecycle rules:** delete objects 7 days after upload, and abort unfinished multipart uploads after 1 day. Every live file is uploaded again each hour, so this only removes a feed that stopped being updated, well inside Blizzard's 30 days.
+
+The site then reads `https://data.goonberg.io/v1/markets.json` and the market files it lists. Each file is cached for at most a minute.
+
 ### Blizzard's rules (for maintainers)
 
 Read the [API terms](https://www.blizzard.com/en-us/legal/a2989b50-5f16-43b1-abec-2ae17cc09dd6) before turning it on. What the code does about them:
 
-- **Kept 30 days at most:** 21 days are collected and shipped, 28 is the addon's own limit. The history sits in the Actions cache (gone a week after its last use), never in the repository. A `data` release that isn't replaced for a week is deleted.
-- **Only passed to players, through the addon:** nothing from Blizzard goes into SavedVariables, the ledger, guild sync or chat.
-- **Credited:** in the download, its notes, the listings and `/goon data`.
+- **Kept 30 days at most:** 21 days are collected and shipped, 28 is the addon's own limit. The history sits in the Actions cache (gone a week after its last use), never in the repository. A `data` release that isn't replaced for a week is deleted. The site feed holds only the latest snapshot and price changes from up to 7 days back, and the bucket's lifecycle rule deletes any file not replaced for a week.
+- **Only passed to players, for free, through the addon and the goonberg.io website:** nothing from Blizzard goes into SavedVariables, the ledger, guild sync or chat. The website shows it to anyone, with no sign-in, ads or paid tier, and offers no bulk download beyond the feed it reads.
+- **Credited:** in the download, its notes, the listings, `/goon data` and the feed's `credit` field.
 - **Well under the request limit:** about 50 requests an hour of 36,000.
 
 What you have to do:
 
 - **Register the API client truthfully** (a free price addon; privacy policy: `PRIVACY.md`). Keep the secret out of files, chat and issues. If it leaks, replace it and tell Blizzard within 24 hours.
-- **Keep it free:** no CurseForge reward points, ads, donations or paid tiers on Goonberg Data.
+- **Keep it free:** no CurseForge reward points, ads, donations or paid tiers on Goonberg Data or on the website's price pages.
+- **The website must show the credit line** wherever it shows these prices: "Auction data from Blizzard Entertainment's Game Data API" (the feed's `credit` field), plus "Not affiliated with or endorsed by Blizzard Entertainment."
 - **On CurseForge, archive data files as they get old** (30 days at most). The upload API can't do that.
 - **No Blizzard names or logos** in the project's name, address or logo.
-- **When you stop, or Blizzard ends your access:** delete the two Blizzard secrets, the `data` release, the `prices-` caches (Actions > Caches) and the CurseForge files. GitHub also turns off schedules after 60 days without a commit, and then nothing above happens by itself.
+- **When you stop, or Blizzard ends your access:** delete the two Blizzard secrets, the `data` release, the `prices-` caches (Actions > Caches), the CurseForge files and everything in the R2 bucket. GitHub also turns off schedules after 60 days without a commit, and then nothing above happens by itself.
 
 ## Shared price history (for maintainers)
 

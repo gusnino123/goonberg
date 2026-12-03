@@ -12,7 +12,7 @@ local ROW_GAP = 19
 -- A panel: a heading and label/value rows
 local function panel(parent, title, rows)
   local p = W.Box(parent, C.panel, C.border)
-  p.title = W.Heading(p, title)
+  p.title = W.PanelTitle(p, title)
   p.title:SetPoint("TOPLEFT", 12, -10)
   p.rows = {}
   for i = 1, rows do
