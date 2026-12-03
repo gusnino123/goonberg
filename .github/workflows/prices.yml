@@ -18,10 +18,14 @@
 #   GOONBERG_REGIONS  default us,eu (kr and tw work too)
 #   CF_SLUG           Goonberg Terminal's name in its CurseForge address: installing the
 #                     data then installs the addon too
+# Every hour, too: a small JSON feed for the goonberg.io website, uploaded to a public
+# Cloudflare R2 bucket, when the secrets R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY and the
+# variable R2_ACCOUNT_ID exist (R2_BUCKET: default goonberg-data). See the README.
 #
 # Blizzard allows its data to be kept for 30 days. The history (21 days) is therefore kept
 # in the Actions cache, which GitHub empties by itself after a week without use, and never
-# in the repository; and the release is deleted when it stops being replaced.
+# in the repository; the release is deleted when it stops being replaced; and the R2
+# bucket's lifecycle rule deletes feed files a week after their last upload.
 name: Goonberg Data
 on:
   schedule:
@@ -93,6 +97,34 @@ jobs:
           BLIZZARD_CLIENT_ID: ${{ secrets.BLIZZARD_CLIENT_ID }}
           BLIZZARD_CLIENT_SECRET: ${{ secrets.BLIZZARD_CLIENT_SECRET }}
         run: python3 tools/prices.py collect "$STATE"
+      - name: Update the goonberg.io feed
+        # Market files first and markets.json last, so the site never lists a market whose
+        # file isn't up; then the files of markets that are gone. A failure here never
+        # holds up Goonberg Data.
+        if: steps.collect.outcome == 'success'
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required  # (what R2 expects from aws CLI 2.23+)
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || 'goonberg-data' }}
+        run: |
+          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ] || [ -z "$R2_ACCOUNT_ID" ]; then
+            exit 0
+          fi
+          rm -rf dist/site
+          python3 tools/prices.py site "$STATE" dist/site
+          r2() { aws s3 --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" --only-show-errors "$@"; }
+          HEAD=(--content-type application/json --cache-control "public, max-age=60")
+          r2 cp dist/site/v1/market "s3://$R2_BUCKET/v1/market" --recursive "${HEAD[@]}"
+          r2 cp dist/site/v1/markets.json "s3://$R2_BUCKET/v1/markets.json" "${HEAD[@]}"
+          OLD=$(r2 ls "s3://$R2_BUCKET/v1/market/" | awk '{print $4}') || OLD=""
+          for f in $OLD; do
+            [ -e "dist/site/v1/market/$f" ] || r2 rm "s3://$R2_BUCKET/v1/market/$f"
+          done
       - name: Publish today?
         id: pub
         if: steps.keys.outputs.ok

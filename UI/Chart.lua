@@ -31,7 +31,7 @@ local function buildWatchlist(tab)
   side:SetPoint("BOTTOMLEFT", 0, 0)
   side:SetWidth(LEFT_W)
 
-  local head = W.Heading(side, "Watchlist")
+  local head = W.PanelTitle(side, "Watchlist")
   head:SetPoint("TOPLEFT", 14, -14)
 
   local add = W.EditBox(side, LEFT_W - 28, "Add item or shift-click")
@@ -221,7 +221,7 @@ local function buildRight(tab)
   side:SetWidth(RIGHT_W)
   tab.side = side
 
-  local head = W.Heading(side, "Market Depth")
+  local head = W.PanelTitle(side, "Market Depth")
   head:SetPoint("TOPLEFT", 14, -16)
   tab.listed = W.Text(side, 11, C.muted)
   tab.listed:SetPoint("TOPRIGHT", -14, -16)
@@ -284,7 +284,7 @@ local function buildRight(tab)
   box:SetPoint("BOTTOMLEFT", 14, 14)
   box:SetPoint("BOTTOMRIGHT", -14, 14)
   box:SetHeight(176)
-  local ah = W.Heading(box, "Price Alerts")
+  local ah = W.PanelTitle(box, "Price Alerts")
   ah:SetPoint("TOPLEFT", 12, -12)
 
   -- a ladder purchase waiting on your click: covers the alerts while it lasts
@@ -577,7 +577,7 @@ function T:Refresh()
   tab.belowBox:SetText(w and w.below and FI.Money(w.below, true):gsub(" ", "") or "")
   tab.aboveBox:SetText(w and w.above and FI.Money(w.above, true):gsub(" ", "") or "")
   if w and (w.belowFired or w.aboveFired) then
-    tab.alertState:SetText("|cffffd100Triggered.|r Re-arms when the price moves back.")
+    tab.alertState:SetText("|c" .. FI.hex.gold .. "Triggered.|r Re-arms when the price moves back.")
   elseif w and (w.below or w.above) then
     tab.alertState:SetText("|cff66c761Armed.|r")
   else

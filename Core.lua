@@ -71,8 +71,121 @@ FI.colors = {
   panel  = { 0.00, 0.00, 0.00, 0.45 },
   raised = { 0.17, 0.17, 0.17 },
   border = { 0.29, 0.27, 0.24 },
+  -- used by the goonberg skin; here only so code can ask for them in either skin
+  window = { 0.06, 0.06, 0.06 },          -- the window's own background (flat look)
+  sunken = { 0.00, 0.00, 0.00, 0.60 },    -- inside a text field
+  control = { 0.29, 0.27, 0.24 },         -- the edge of a text field
+  select = { 0.17, 0.17, 0.17 },          -- the picked row (flat look)
+  head   = { 0.74, 0.72, 0.68 },          -- a column header that isn't the sorted one
+  onAccent = { 0.08, 0.07, 0.04 },        -- text on a gold fill
+  go     = { 1.00, 0.82, 0.00 },          -- the scan button's fill (gold, like any primary button)
+  goText = { 0.08, 0.07, 0.04 },
+  band   = { 0.00, 0.00, 0.00, 0 },       -- panel title bands (none in this skin)
+  bandText = { 1.00, 0.82, 0.00 },
+  ma7    = { 0.40, 0.68, 1.00 },          -- the chart's moving averages
+  ma25   = { 0.75, 0.55, 0.98 },
 }
 FI.hex = { gold = "ffffd100", up = "ff66c761", down = "ffff7366", muted = "ff9e998f", soft = "ffbdb8ad", text = "ffe6e0d1" }
+
+-- ---------------------------------------------------------------------------
+-- Skins: the whole look in one table each. "classic" is the game's own look (the
+-- colours above, Blizzard's buttons, tabs and frames). "goonberg" is goonberg.io's
+-- terminal ("strict cell"): IBM Plex Mono at one size, hierarchy by colour (amber
+-- labels, white values), black panels, blue numbered title bands, inverse amber for
+-- what's on, a green GO key, dark red for the picked row, square everything.
+-- Picked with /goon skin and read once at login: widgets take their colours when
+-- they're built, so a change asks for a /reload.
+-- ---------------------------------------------------------------------------
+local FONTS = "Interface\\AddOns\\" .. ADDON .. "\\Fonts\\" -- (ADDON: the folder's name)
+local PLEX = FONTS .. "IBMPlexMono-Regular.ttf"
+local PLEX_BOLD = FONTS .. "IBMPlexMono-SemiBold.ttf"
+
+local function rgb(hex, a)
+  return { tonumber(hex:sub(1, 2), 16) / 255, tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255, a }
+end
+
+local classic = { colors = {}, hex = {} }
+for k, v in pairs(FI.colors) do classic.colors[k] = { v[1], v[2], v[3], v[4] } end
+for k, v in pairs(FI.hex) do classic.hex[k] = v end
+
+FI.SKINS = {
+  classic = classic,
+  goonberg = {
+    -- flat: none of the game's templates or art (the flat look in UI/Widgets.lua)
+    -- terminal: the site's own takes on it (bands, key caps, inverse sort, row rules)
+    flat = true, terminal = true,
+    font = PLEX, numFont = PLEX, boldFont = PLEX_BOLD,
+    size = 11,      -- the one size: labels, values, headers, notes (big figures keep theirs)
+    shadow = false, -- no glows
+    colors = {
+      gold   = rgb("ffa028"),     -- amber: every label, header and prompt
+      up     = rgb("3fd170"),
+      down   = rgb("ff5a4f"),
+      text   = rgb("f0f0f0"),
+      soft   = rgb("bdbdbd"),
+      muted  = rgb("858585"),
+      bg     = rgb("000000", 1),
+      side   = rgb("000000", 1),
+      panel  = rgb("000000", 1),
+      raised = rgb("1a1a1a"),     -- ghost buttons, the current key
+      border = rgb("262626"),
+      window = rgb("000000"),
+      sunken = rgb("0b0b0b", 1),  -- the command line
+      control = rgb("6b6b6b"),
+      select = rgb("3a1410"),     -- the addon's depth wall, as on the site
+      head   = rgb("ffa028"),
+      onAccent = rgb("000000"),
+      go     = rgb("1a7f33"),
+      goText = rgb("ffffff"),
+      band   = rgb("16367a", 1),
+      bandText = rgb("ffffff"),
+      ma7    = rgb("60ccfc"),
+      ma25   = rgb("9b5ad9"),
+    },
+    hex = { gold = "ffffa028", up = "ff3fd170", down = "ffff5a4f", muted = "ff858585", soft = "ffbdbdbd", text = "fff0f0f0" },
+  },
+}
+FI.skin = classic
+
+-- Copies a skin into FI.colors and FI.hex in place (files keep `local C = FI.colors`,
+-- and some keep a color's own table), then tells the widgets.
+function FI:ApplySkin(name)
+  local skin = self.SKINS[name] or classic
+  for k, v in pairs(skin.colors) do
+    local t = self.colors[k]
+    if not t then t = {}; self.colors[k] = t end
+    t[1], t[2], t[3], t[4] = v[1], v[2], v[3], v[4]
+  end
+  for k, v in pairs(skin.hex) do self.hex[k] = v end
+  self.skin = skin
+  if self.Widgets and self.Widgets.ApplySkin then self.Widgets.ApplySkin(skin) end
+end
+
+-- The skin saved for next login ("classic" or "goonberg")
+function FI:SkinName()
+  return (self.settings and self.SKINS[self.settings.skin or ""]) and self.settings.skin or "classic"
+end
+
+-- Saves a skin; it shows after a /reload (the window is built once, in the old one).
+-- Asks for the reload with the game's own confirm box when there is one.
+function FI:SetSkin(name)
+  if not self.SKINS[name] then return end
+  self.settings.skin = name
+  if self.skin == self.SKINS[name] then
+    return self:Print("The %s skin is on.", name)
+  end
+  self:Print("Skin set to %s. Type /reload to see it.", name)
+  local dialogs = _G.StaticPopupDialogs
+  if dialogs and _G.StaticPopup_Show and _G.ReloadUI then
+    dialogs.GOONBERG_RELOAD = dialogs.GOONBERG_RELOAD or {
+      text = "Goonberg Terminal: reload the interface now to change the skin?",
+      button1 = _G.ACCEPT or "Reload", button2 = _G.CANCEL or "Later",
+      OnAccept = function() _G.ReloadUI() end,
+      timeout = 0, whileDead = true, hideOnEscape = true,
+    }
+    _G.StaticPopup_Show("GOONBERG_RELOAD")
+  end
+end
 
 -- ---------------------------------------------------------------------------
 -- Events: a tiny dispatcher so every module can listen to game and own events
@@ -118,6 +231,17 @@ function FI:Fire(event, ...)
       end
     end
   end
+end
+
+-- Chat text an addon may read. In battlegrounds (the "has joined the battle" lines at
+-- the start, for one) and other instances, this client hands addons some chat lines as
+-- "secret" values: they can be passed on to the chat window, but reading, comparing or
+-- using one as a table key is an error. Goonberg leaves those lines alone.
+---@param msg any
+---@return boolean
+function FI.Readable(msg)
+  if issecretvalue and issecretvalue(msg) then return false end
+  return type(msg) == "string"
 end
 
 -- Runs fn once after `delay` seconds, however many times it is asked for meanwhile
@@ -398,7 +522,6 @@ end
 ---@field deLearned table<integer, boolean>? found out in game: true = can be disenchanted, false = can't
 ---@field deYields table<string, {n: integer, out: table<integer, {h: integer, q: integer}>}>?  your disenchants by table row (GT.DEBand.key): n done, and per material how often it came (h) and how many in all (q)
 ---@field loot table?                        Loot.lua
----@field importSeen table<string, integer>   Import.lua: newest Auctionator day imported per item (created by the first import)
 ---@field lastImport integer?
 ---@field lastScanRequest integer?
 ---@field indexVersion integer?
@@ -426,6 +549,7 @@ end
 ---@field rarePct number?          0.20 = 20% under the usual price
 ---@field rareMinGold integer?     copper
 ---@field rareMinDays integer?
+---@field dealCategory string?     the Deals tab's Category filter: a FI.Deals:Category key (nil = all)
 ---@field ownMats "free"|"market"|nil  how the P&L values your own materials
 
 ---One realm and faction's market.
@@ -591,6 +715,8 @@ FI:On("ADDON_LOADED", function(_, name)
   FI.db = GoonbergTerminalDB
   FI.settings = FI.db.settings
   FI.settings.pnlHideOld = nil -- the "leave out trades from before 0.25" toggle is gone: they always count
+  -- before anything is drawn: the window and panels take their colours when built
+  FI:ApplySkin(FI:SkinName())
 end)
 
 FI:On("PLAYER_LOGIN", function()
@@ -658,10 +784,14 @@ local help = {
   "/goon buypopup move  - drag a box to where the AH Buy popup should open (reset puts it back)",
   "/goon ladder  - buy and post from Market Depth on the Chart tab (AH open)  |  /goon ladder debug",
   "/goon price <item>  - every source behind its price  |  /goon share on|off  - your P&L totals on the guild leaderboard",
-  "/goon data  - Goonberg Data: daily Blizzard prices for your market  |  on|off  |  normal|pvp|rp|rppvp|auto (your realm's kind)",
+  "/goon data  - Goonberg Data: daily Blizzard prices for your market  |  on|off  |  normal|pvp|rp|rppvp|auto (your ruleset)",
   "/goon import  - pull price history from Auctionator (also automatic at login; /goon import off)",
+  "/goon import file  - add the price history in a shared file (someone's GoonbergShare.lua)",
+  "/goon goblins  - preview all 20 goblin cards (Flight Path Casino > Goblins)",
+  "/goon casino  - the Flight Path Casino: Goon Slots and Blackjack for play chips (/goon casino off: not on flights)",
   "/goon tsm  - TradeSkillMaster prices on tooltips and in crafting | /goon tsm on|off|<price source>",
   "/goon scale 0.9  |  /goon scale reset  - window size (or drag its corner)",
+  "/goon skin goonberg|classic  - the window's look: goonberg.io's terminal, or the game's own (after a /reload)",
 }
 
 SLASH_GOONBERG1 = "/goon"
@@ -767,6 +897,15 @@ SlashCmdList.GOONBERG = function(msg)
     FI.UI:Show("deals")
   elseif cmd == "craft" or cmd == "crafting" then
     FI.UI:Show("craft")
+  elseif cmd == "pnl" and rest:lower() == "check" then
+    -- count what you have now and write off what the P&L holds beyond it
+    local n, why = FI.Ledger:Reconcile()
+    if n then
+      FI:Print(n > 0 and ("P&L check: wrote off %d item%s you no longer have."):format(n, n == 1 and "" or "s")
+        or "P&L check: everything the P&L holds is in your bags, bank, mail or auctions.")
+    else
+      FI:Print("P&L check couldn't run: %s", why or "unknown")
+    end
   elseif cmd == "pnl" then
     FI.UI:Show("pnl")
   elseif cmd == "ledger" then
@@ -856,7 +995,7 @@ SlashCmdList.GOONBERG = function(msg)
     if #banks > 1 then
       local sum = 0
       for _, b in ipairs(banks) do sum = sum + b.total end
-      FI:Print("All your banks on this realm: %s (%d characters).", FI.Money(sum), #banks)
+      FI:Print("All your banks on this faction: %s (%d characters).", FI.Money(sum), #banks)
     end
   elseif cmd == "price" then
     -- where an item's price comes from: /goon price [item]  (add "forget vendor" to drop a vendor price)
@@ -971,6 +1110,12 @@ SlashCmdList.GOONBERG = function(msg)
     else
       FI:Print("Sale messages in chat are %s (/goon sales on|off).", FI.settings.saleAlerts == false and "off" or "on")
     end
+  elseif cmd == "casino" then
+    FI.CasinoUI:Command(rest)
+  elseif cmd == "goblins" then
+    FI.CasinoUI:Command("goblins")
+  elseif cmd == "admin" then
+    FI.GoblinsUI:Admin(rest)
   elseif cmd == "tsm" then
     FI.TSM:Command(rest)
   elseif cmd == "import" then
@@ -978,6 +1123,7 @@ SlashCmdList.GOONBERG = function(msg)
       FI.settings.importAuctionator = rest:lower() == "on"
       return FI:Print("Auctionator import at login is now %s.", rest:lower())
     end
+    if rest:lower() == "file" then return FI.Import:RunFile() end
     FI.Import:Run(true)
   elseif cmd == "data" or cmd == "market" then
     FI.Pack:Command(rest)
@@ -994,6 +1140,10 @@ SlashCmdList.GOONBERG = function(msg)
     FI.UI:CheckLayout()
   elseif cmd == "options" then
     FI.UI:ShowOptions()
+  elseif cmd == "skin" or cmd == "theme" then
+    local arg = rest:lower()
+    if FI.SKINS[arg] then return FI:SetSkin(arg) end
+    FI:Print("Skin: %s. /goon skin goonberg (goonberg.io's terminal look) or /goon skin classic (the game's own).", FI:SkinName())
   elseif cmd == "autoscan" or cmd == "dock" or cmd == "sound" or cmd == "tooltip" then
     local key = cmd == "autoscan" and "autoScan" or cmd
     FI.settings[key] = onOff(rest:lower(), FI.settings[key])
