@@ -1,5 +1,91 @@
 # Goonberg Terminal
 
+## 0.59.2 - Mail on the way, slots wins, one currency
+
+- **One currency: Goon Chips.** Goblin cases, the goblin market and admin grants now use Goon Chips, the same as the slots and blackjack; Goon Points are gone. A case costs **5,000 chips**. Any points you had became chips, 10 each (the rate they were earned at). Admins: `/goon admin chips <n>` (`points` still works) and `/goon admin give <player> <n>` now give chips.
+- **Fixed: a slots win didn't show when the reels stopped.** The payout went onto your balance the moment you spun (so the number jumped before the reels showed anything, and nothing changed when you won). The balance now holds the win back until the reels stop, then shows it with a green "+amount" for a few seconds. Checked every way chips move: spins, solo and table blackjack, the reset, closing mid-spin, and goblin points.
+- **Fixed: Mail on the way growing with every look at your auctions.** A stack of commodities that sells in parts (x20, then x46, then x85) lists every sold part under the stack's one auction number. Since 0.57.1 Goonberg matched auctions by number alone, so those parts looked like new sales on every read and were added again: one player's 32g on the way showed as 198g. Auctions now match by number and line, and the next visit to the AH removes the doubled mail (each sold line in the list is one mail).
+
+## 0.59.1 - Harder to fool, part three
+
+Harder to fool, part three (ArtudSharp's latest):
+
+- **Fake volume no longer counts as sales.** Est. sold now reads both scans' order books: buyers take the cheapest listings first, so only units gone from the cheap end count as sold. A seller posting stock above the market and cancelling it, scan after scan, used to look like hundreds sold a day; now it's none.
+- **No "deals" on prices nobody pays.** A seller can set an item's usual price just by keeping listings up, then list a few cheaper as bait. Flips now need buyers: an item with no sales in the last week (seen across enough scans to be sure) isn't offered as a flip.
+- **A warning before you dump.** Posting well under an item's usual price while its market price has just crashed asks for a second press first: that crash can be one seller's cheap listing, there to get you to sell yours low.
+
+## 0.59.0 - The Goonberg skin
+
+- **The Goonberg skin.** `/goon skin goonberg` (or Options > Look) dresses the window like the site: black, IBM Plex Mono at one size, amber labels, numbered blue panel bands, an amber block on the sorted column, a green Scan key, dark-red selected rows, square everything. `/goon skin classic` puts the game's own look back, and it stays the default. The change shows after a `/reload`. IBM Plex Mono ships in `Fonts/` under the SIL Open Font License.
+
+## 0.58.1 - Goblin market fix, admin points
+
+- **Fixed: the goblin market ignored two-part names.** WoW Forever names like "Lou Bert" have a space, which 0.58.0 didn't allow: those players' listings, sales and minted counts were dropped. They work now.
+- **Admin test points:** admin characters can give Goon Points for testing. `/goon admin points <n>` gives yourself points, `/goon admin give <player> <n>` sends them to a player online with Goonberg, and `/goon admin log` lists every grant. Only admin characters can do this: WoW stamps every addon message with the sender's real name, so it can't be faked.
+
+## 0.58.0 - Goblin cards
+
+- **Goblin cards in the Flight Path Casino.** A new **Goblins** tab: every bet earns **Goon Points** (1 per 10 chips, +25 for a slots jackpot, +5 for a blackjack). 500 points opens a case: a strip of cards spins and lands on one of **20 goblins** in six rarities (Basic, Uncommon, Rare, Epic, Legendary and a shining **Foil**). Cards show the game's own 3D goblin models.
+  - **Collection:** every goblin you own with its mint ID, sorted by rarity, newest or name; click one to see it up close and list it for sale.
+  - **Market:** buy and sell goblins for points with everyone with Goonberg on your market (ruleset and faction), while you're both online. The card changes hands only when the seller's game confirms; your points are held until then and come back if it doesn't.
+  - **Supply:** only 10,000 goblins can be minted per market (ruleset and faction). Games share their counts on the casino channel (a best-known total); when it's full, cases close and the Market is the only way to get one.
+  - `/goon goblins` shows all 20 at once.
+  - Points, cards and the market are play items only: no gold and no real money.
+
+- **Says ruleset and market, not realm.** WoW Forever has no realms you pick, so `/goon data` and its messages now talk about your ruleset (Normal, PvP, RP, RP-PvP) and your market.
+
+## 0.57.2 - No more doubled sales in Mail on the way
+
+- **Fixed: one sale showing twice in Mail on the way.** Three ways it happened, all fixed:
+  - **Visiting a mailbox before the money arrived.** A sale Goonberg hadn't seen the notice for (you were offline) was dropped from its copy of your auctions at any mailbox, though the AH still lists it until the money comes; the next AH visit counted it again. Sold auctions now stay until their mail is due.
+  - **A sale notice for an auction Goonberg never saw** (posted before it could) added one entry, and the next AH visit added a second. The AH visit now fills in the first: how many sold and for how much.
+  - **Identical stacks.** Several stacks of the same item at the same price were matched to Goonberg's copy by position, so a sold one could pair with one still up: that stack showed as sold and the sale was counted twice. Sold stacks now match sold ones first.
+
+## 0.57.1 - Data fixes
+
+- **A scan is saved only to the auction house it was asked at.** Walk from Orgrimmar's AH to Booty Bay's (or close it) while a full scan is on its way and it was saved as the wrong market's prices. A scan the AH refused no longer starts the 15-minute wait either.
+- **Your auctions are never wiped by a bad read.** When the game hadn't loaded an item or didn't answer, the list Goonberg kept of your auctions could be replaced by a partial (or empty) one, so auctions looked sold or gone. It now keeps what it had and reads again later. On the modern AH each auction is matched by its own number, so a stack that sold in part keeps when it was posted and its deposit.
+- **Goonberg Data's prices follow the addon's rule:** the cheapest 15% stops at a jump over 1.5x, so one cheap listing under a wall no longer averages the wall into the pack's price.
+- **A sold-out item shows as sold out** when your scan that found none is newer than Goonberg Data's last count.
+- **The Strategy Lab can't see the future.** An odd day was judged against the whole period's median, so a crash later on decided which earlier days counted. Each day is now judged only against the two weeks before it. The Lab also tests items that only Goonberg Data has prices for.
+- **Auctionator imports are noted per market**, so a market you haven't imported into still gets its days, and a day is only marked done once it's actually added.
+- **Positions value what you hold at the market's own cut** (15% at Booty Bay, not always 5%).
+- Deposit estimates are worked out once instead of for every row (faster Deals, Resets and Lab).
+
+## 0.57.0 - The Flight Path Casino
+
+- **The Flight Path Casino.** Take a flight path and a small banner offers the casino (Play opens it, X closes the banner): **Goon Slots** (three reels of AH icons; three Black Lotus pays 400x) and **Blackjack**, played for **Goon Chips**: play money only, never gold, nothing to buy or trade. 1,000 chips to start, saved between flights and logins; under 10 chips, reset to 1,000. The banner and the casino fold away when you land (a hand still on stands on what you have). Blackjack has **Solo** and a public **Table**: up to 5 Goonberg players at one table, wherever they are, each betting their own chips. Sounds from the game itself: the reels spin and clunk to a stop, wins jingle, big wins and blackjacks get the epic loot sound, and three Black Lotus plays the legendary one while the reels flash gold ("Casino sounds" in Options mutes them). Turn the casino off in Options or with `/goon casino off`; `/goon casino` opens it any time.
+
+## 0.56.1 - Positions tab fix
+
+- **Fixed: the Positions tab's Show dropdown covered the Leaderboard button.** It now sits right of the Summary / Positions / Leaderboard buttons.
+
+## 0.56.0 - Net Worth, and a P&L that matches what you have
+
+- **Net Worth:** a new tab at the top of Portfolio. What you own across all your characters on this faction: gold, plus what your bags, bank, auctions up and mail on the way would bring at market price, less the AH cut. Auctions count at the market price of the AH they're on, not your asking price.
+  - **Every character:** a table of each one's gold, bags, bank, auctions and mail, or pick one from the dropdown. An alt's gold and bags are saved as you play them, so log in on each once after updating; their bank, when you open it.
+  - **Unrealized gains:** what you've bought or crafted and not sold yet, at today's price against what it cost you (from the P&L). What you hold with no purchase behind it (looted, gathered, from before Goonberg) shows apart as farmed value.
+  - **Net worth over time:** a line of your total, one point an hour you play (one a day after two weeks), with your change this week. It starts today.
+  - **Holdings:** every item you own, where it is (bags, bank, AH, mail) and what it's worth.
+- **Fixed: the P&L missed most disenchants.** Buying greens to disenchant left them "held" forever: their cost never came off your profit (the dust you sold counted as free farming), and unrealized gains counted gear you no longer had. Now:
+  - **Disenchants are logged as you cast them**, from the item the cast locks, even with the AH or mailbox open. The dust is added as you loot it.
+  - **The P&L checks what you really have** (bags, what you wear, bank, mailbox, auctions) after you close the mailbox or bank. Anything it held beyond that is **written off**: its cost is a loss, shown as "Gone" in the trades list and "Written off" in Positions. Open your bank and mailbox once so it can count them.
+  - **Old disenchants are repaired once:** for an enchanter, gear "used" before this version was disenchanted, so its cost counts as a loss too.
+  - Expect your P&L to drop to what you really made: dust sold after undetected disenchants stays under Farming, and the greens' cost now shows under Flipping.
+- **Filter deals by category:** a **Category** dropdown on the Deals tab (Herb, Cooking, Cloth, Metal & Stone, Consumable, Armor...), named in your game's language. It lists only the categories today's deals are in, with how many, and remembers your pick. Disenchant deals sit under their gear's category, not their mats.
+- **Fixed: Goonberg blamed when you use items.** Placing WoW Forever's sleeping bag could fail with "Goonberg Terminal has been blocked from an action only available to the Blizzard UI". Goonberg no longer replaces the chat windows' message function or watches the game's bag item-use functions. On clients that print the sold notice straight to chat, Goonberg's sale line now comes right after the game's instead of replacing it.
+- **Fixed: errors at the start of a battleground.** The burst of "has joined the battle" lines (and other chat the game won't let addons read in battlegrounds and instances) no longer trips Goonberg's chat handling: those lines pass through untouched, and if Goonberg ever fails to read a chat line, the game's line still shows.
+
+## 0.55.0 - Honest deals, readable charts, import your history
+
+- **Deals no longer chase falling prices.** A flip's resale price was its 14-day value, so an item that lost 70-90% this week (much of the AH right now) showed up as a huge "deal" at three times what it sells for. Now it's never above the last 3 days', the last day's, or the previous scan's price, whichever is lowest. Rare finds use the recent price too when the item has been listed most days lately. On a real save: 2,818 "deals" down to 382 real ones.
+- **Candles where the data is thin:** the candle size now grows to the usual gap between prices in view. A week of daily prices (Goonberg Data, Auctionator) draws 7 daily candles instead of one lone candle among empty hours. Dense scans keep their fine candles.
+- **Zoom prices separately from time:** scroll on the price axis (or Ctrl-scroll on the chart) to zoom prices, drag the axis up or down to move them, double-click it to fit the candles again. A double-click on the chart resets both.
+- **Price History in Options:** the Auctionator import at login has a switch, an **Import from Auctionator now** button, and **Import a shared history file**: put someone's `GoonbergShare.lua` (from `/goon share`) in your SavedVariables folder, log in and click it (`/goon import file`). Only prices for your markets are read; your own scans and current prices are kept.
+
+- **The window remembers where you put it at the AH.** Move or resize it while the Auction House is open and it opens there on your next visit, instead of jumping beside the AH. Away from the AH it keeps its own spot, as before. `/goon scale reset` puts both back.
+- **`/goon data` says how much history the daily prices have.** Goonberg Data began collecting on December 1 and Blizzard's API only gives today's prices, so its history grows a day at a time, to 21 days around December 22. Until then charts show mostly your own scans.
+
 ## 0.54.0 - Draw on the chart, harder to fool (part two)
 
 - **Draw on the chart:** a **Draw** toggle on the chart's toolbar. Drag to draw trend lines (Shift extends them right), each with its % change. Right-click deletes one, Shift-right-click clears them. Saved per item.
