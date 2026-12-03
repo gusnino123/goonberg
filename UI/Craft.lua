@@ -302,7 +302,7 @@ local function buildDetail(tab)
   d.sub = W.Text(d, 11, C.muted)
   d.sub:SetPoint("BOTTOMLEFT", d.icon, "BOTTOMRIGHT", 10, 1)
 
-  local h = W.Heading(d, "Reagents")
+  local h = W.PanelTitle(d, "Reagents")
   h:SetPoint("TOPLEFT", 14, -66)
 
   d.lines = {}

@@ -408,9 +408,9 @@ local function showLink()
     text = ("|cff66c761Linked with %s|r since %s. %s"):format(link.name, date("%b %d", link.at or time()), fresh)
     local open = P:Paused()
     if open and time() < open.a then
-      text = ("|cffffd100Pausing at %s|r with %s: later trades won't count. %s"):format(date("%H:%M", open.a), link.name, fresh)
+      text = ("|c" .. FI.hex.gold .. "Pausing at %s|r with %s: later trades won't count. %s"):format(date("%H:%M", open.a), link.name, fresh)
     elseif open then
-      text = ("|cffffd100Paused since %s|r with %s: trades don't count until you resume. %s"):format(date("%b %d %H:%M", open.a), link.name, fresh)
+      text = ("|c" .. FI.hex.gold .. "Paused since %s|r with %s: trades don't count until you resume. %s"):format(date("%b %d %H:%M", open.a), link.name, fresh)
     end
     buttons = 3
     local surePause = not open and T.confirmPause and GetTime() < T.confirmPause
@@ -447,7 +447,7 @@ local function showLink()
       C_Timer.After(5.2, function() if T.frame and T.frame:IsVisible() then T:Refresh() end end)
     end
   elseif asker then
-    text = ("|cffffd100%s wants to link ledgers with you.|r You'd both see each other's AH purchases and sales here, nothing else."):format(asker)
+    text = ("|c" .. FI.hex.gold .. "%s wants to link ledgers with you.|r You'd both see each other's AH purchases and sales here, nothing else."):format(asker)
     buttons = 2
     b1:SetLabel("Accept")
     b1.action = function() say(FI.Partner:Accept(asker)) end
@@ -525,8 +525,8 @@ function T:Refresh()
     T.paidOut, T.paidIn = out, inn
     local line
     if math.abs(owe) < 1 then line = "|cff66c761You're even.|r"
-    elseif owe > 0 then line = ("You owe %s |cffffd100%s|r."):format(link.name, FI.Coins(owe))
-    else line = ("%s owes you |cffffd100%s|r."):format(link.name, FI.Coins(-owe)) end
+    elseif owe > 0 then line = ("You owe %s |c" .. FI.hex.gold .. "%s|r."):format(link.name, FI.Coins(owe))
+    else line = ("%s owes you |c" .. FI.hex.gold .. "%s|r."):format(link.name, FI.Coins(-owe)) end
     local n = #P:OnlyList()
     local scope = n > 0 and (" on %d picked item%s"):format(n, n == 1 and "" or "s") or ""
     local paid = ""
@@ -562,14 +562,14 @@ function T:Refresh()
   end
   local only = P:OnlyList()
   if #only > 0 then
-    self.footer:SetText(("|cffffd100The totals count only %s.|r Faded rows are left out. Click an item on By item to change it; /goon partner only clear counts every item."):format(
+    self.footer:SetText(("|c" .. FI.hex.gold .. "The totals count only %s.|r Faded rows are left out. Click an item on By item to change it; /goon partner only clear counts every item."):format(
       #only <= 3 and table.concat(only, ", ") or (#only .. " picked items")))
   else
     self.footer:SetText(link and "Trades come from each player's AH mail, read when they open a mailbox. Net is sold (after the AH cut) minus bought, so stock not sold yet counts as spent. Click an item on By item to count only it."
       or "Your AH purchases and sales, from your AH mail. Net is sold (after the AH cut) minus bought, so stock not sold yet counts as spent. Click an item on By item to count only it.")
   end
   if paused > 0 then
-    self.footer:SetText(("|cffffd100%s trade%s made while paused %s left out.|r "):format(FI.Number(paused), paused == 1 and "" or "s", paused == 1 and "is" or "are") .. self.footer:GetText())
+    self.footer:SetText(("|c" .. FI.hex.gold .. "%s trade%s made while paused %s left out.|r "):format(FI.Number(paused), paused == 1 and "" or "s", paused == 1 and "is" or "are") .. self.footer:GetText())
   end
 end
 
