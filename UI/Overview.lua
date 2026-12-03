@@ -37,7 +37,7 @@ local NAME_RIGHT = -504 -- item names stop here, before the price column
 local PRICE = W.MoneyColumn()
 
 local function card(parent, title, accent)
-  local b = W.Box(parent, C.panel, accent and { 0.23, 0.2, 0.16 } or C.border)
+  local b = W.Box(parent, C.panel, (accent and not W.terminal) and { 0.23, 0.2, 0.16 } or C.border)
   b:SetHeight(78)
   b.title = W.Heading(b, title)
   b.title:SetPoint("TOPLEFT", 14, -12)
@@ -51,25 +51,6 @@ local function card(parent, title, accent)
   b.sub:SetPoint("BOTTOMLEFT", 14, 10)
   b.sub:SetPoint("RIGHT", -14, 0)
   return b
-end
-
--- A small chevron drawn with two lines (sort direction)
-local function chevron(parent)
-  local f = CreateFrame("Frame", nil, parent)
-  f:SetSize(8, 5)
-  f.a = W.Line(f, C.gold, 1.5)
-  f.b = W.Line(f, C.gold, 1.5)
-  function f:SetDown(down)
-    if not self.a then return end
-    if down then
-      self.a:SetStartPoint("TOPLEFT", self, 0, 0); self.a:SetEndPoint("BOTTOM", self, 0, 0)
-      self.b:SetStartPoint("BOTTOM", self, 0, 0); self.b:SetEndPoint("TOPRIGHT", self, 0, 0)
-    else
-      self.a:SetStartPoint("BOTTOMLEFT", self, 0, 0); self.a:SetEndPoint("TOP", self, 0, 0)
-      self.b:SetStartPoint("TOP", self, 0, 0); self.b:SetEndPoint("BOTTOMRIGHT", self, 0, 0)
-    end
-  end
-  return f
 end
 
 local function makeRow(parent, i)
@@ -273,13 +254,16 @@ function O:Build(parent)
     end
     b:SetWidth(b.text:GetStringWidth() + 2)
     if col.sort then
-      b.arrow = chevron(b)
+      b.arrow = W.Chevron(b)
       b.arrow:SetPoint("LEFT", b.text, "RIGHT", 4, 0)
       b:SetScript("OnClick", function()
         if O.sort == col.key then O.dir = -O.dir else O.sort, O.dir = col.key, -1 end
         O:Refresh()
       end)
-      b:SetScript("OnEnter", function(self) self.text:SetTextColor(C.text[1], C.text[2], C.text[3]) end)
+      b:SetScript("OnEnter", function(self)
+        if W.terminal and O.sort == col.key then return end -- black on the amber block stays
+        self.text:SetTextColor(C.text[1], C.text[2], C.text[3])
+      end)
       b:SetScript("OnLeave", function() O:UpdateHeaders() end)
     end
     b.col = col
@@ -310,11 +294,8 @@ end
 function O:UpdateHeaders()
   for _, b in ipairs(self.headers) do
     local on = b.col.key == self.sort
-    local c = on and C.gold or C.soft
-    b.text:SetTextColor(c[1], c[2], c[3])
+    W.MarkSort(b, on, self.dir < 0)
     if b.arrow then
-      b.arrow:SetShown(on)
-      if on then b.arrow:SetDown(self.dir < 0) end
       -- right-aligned headers make room for the arrow so it sits beside its own column
       if not b.col.left then
         b.text:ClearAllPoints()
@@ -381,7 +362,7 @@ function O:Refresh()
   end
   setCard(self.cards[4], up and FI:ItemName(up.id) or "-", nil, nil, up and FI.Percent(up[key]) or "")
   setCard(self.cards[5], down and FI:ItemName(down.id) or "-", nil, nil, down and FI.Percent(down[key]) or "")
-  self.cards[4].value:SetFont(W.FONT, 14, ""); self.cards[5].value:SetFont(W.FONT, 14, "")
+  self.cards[4].value:SetFont(W.FONT, W.Size(14), ""); self.cards[5].value:SetFont(W.FONT, W.Size(14), "")
   self.cards[4].sub:SetTextColor(C.up[1], C.up[2], C.up[3])
   self.cards[5].sub:SetTextColor(C.down[1], C.down[2], C.down[3])
 

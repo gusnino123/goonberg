@@ -17,6 +17,7 @@ FI.Sell = S
 
 S.CONFIRM_WINDOW = 5   -- seconds to press again on a suspicious price
 S.LOW_RATIO = 0.3      -- under 30% of the market price counts as suspicious
+S.BAIT_RATIO = 0.7     -- under 70% of the usual price, with the market down there too
 S.BUSY = 2             -- seconds after a post before the next one (the item is locked)
 
 -- durations: choice 1 to 3. What each lasts depends on the client (2/8/24 hours on
@@ -304,13 +305,24 @@ function S:PostNow(id, price, qty, dur, checkLow)
   lastPress = now
 
   if checkLow then
+    -- Two checks. Far under the market price (a typo). Or well under the item's usual
+    -- (14-day) price while the market price has just dropped: that drop can be one
+    -- seller's bait listing, there to get you to dump yours cheap.
     local mkt = FI:Price(id)
+    local usual = FI.History.FairValue(FI:Item(id) or {}, time())
+    local why
     if mkt and mkt > 0 and price < mkt * S.LOW_RATIO then
+      why = ("far under its market price (%s)"):format(FI.Money(mkt))
+    elseif usual and usual > 0 and price < usual * S.BAIT_RATIO and (not mkt or mkt < usual * S.BAIT_RATIO) then
+      why = ("%d%%%% under its usual price (%s): the market just dropped, maybe someone's cheap listing to bait sellers"):format(
+        math.floor((1 - price / usual) * 100 + 0.5), FI.Money(usual))
+    end
+    if why then
       local key = id .. ":" .. price
       if not (confirm and confirm.key == key and now - confirm.t <= S.CONFIRM_WINDOW) then
         confirm = { key = key, t = now }
-        return FI:Print("%s at %s each is far under its market price (%s). Press again within %d s to post anyway.",
-          FI:ItemLink(id) or FI:ItemName(id), FI.Money(price), FI.Money(mkt), S.CONFIRM_WINDOW)
+        return FI:Print("%s at %s each is " .. why .. ". Press again within %d s to post anyway.",
+          FI:ItemLink(id) or FI:ItemName(id), FI.Money(price), S.CONFIRM_WINDOW)
       end
     end
   end
