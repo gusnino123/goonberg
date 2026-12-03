@@ -34,3 +34,18 @@ realm.ledger.Tester = {seen={["buyer|Ore|20000|0|1"]={{t=t,n=1}}},
   entries={{t=t,k="buy",i="Ore",q=1,g=20000,f=0,v=2,qGuess=true}}}
 read({20}, 20, 20000)
 assert(not ledger:Data().entries[1].qGuess)
+
+-- The mailbox also supplies the P&L inventory check, including an empty inbox
+-- once the game has had time to load it.
+env.GetInboxItem = function()
+  if #inbox > 0 then return "Ore", 2770, nil, 20 end
+end
+env.ATTACHMENTS_MAX_RECEIVE = 1
+read({20}, 20, 20000)
+assert(ledger:Data().mailbox.items.Ore == 20)
+ledger.mailShownAt = env.time()
+read({}, 20, 20000)
+assert(ledger:Data().mailbox.items.Ore == 20)
+ledger.mailShownAt = env.time() - 3
+read({}, 20, 20000)
+assert(ledger:Data().mailbox.complete and next(ledger:Data().mailbox.items) == nil)

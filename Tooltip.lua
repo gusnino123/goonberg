@@ -43,12 +43,18 @@ FI.TOOLTIP_LINES = {
   { key = "qty", label = "Buy quantity", hint = "The smallest listing your quick-buy key takes (/goon quantity), shown under a buy cap" },
 }
 
+-- What each tooltip last got, so the same item isn't added twice in one frame. Kept
+-- here rather than as fields on the game's tooltips: Goonberg keeps its notes off
+-- Blizzard's frames (whatever an addon writes there is tainted).
+local lastAdded = setmetatable({}, { __mode = "k" })
+
 -- A few clean lines: Vendor, Market, Disenchant (for the whole stack), the price of
 -- one on a stack, and your buy cap. The one that pays most is green. Hold Shift for
 -- the details.
 local function addLines(tooltip, itemID, link)
   if not FI.db or not FI.settings.tooltip or not itemID then return end
-  if tooltip.fiLastItem == itemID and tooltip.fiLastAdded == GetTime() then return end
+  local last = lastAdded[tooltip]
+  if last and last.id == itemID and last.t == GetTime() then return end
   local realm = FI:Realm()
   local it = realm and FI:Item(itemID)
   local market = it and it.mkt
@@ -177,9 +183,9 @@ local function addLines(tooltip, itemID, link)
       local n = FI.Disenchant:Samples(itemID)
       if n > 0 then detail(("Odds include %d of your disenchants"):format(n), "") end
     end
-    tooltip:AddLine("|cff9e998fGreen pays the most after the 5% AH cut.|r")
+    tooltip:AddLine("|cff9e998fGreen pays the most after the " .. FI:CutText() .. " AH cut.|r")
   end
-  tooltip.fiLastItem, tooltip.fiLastAdded = itemID, GetTime()
+  lastAdded[tooltip] = { id = itemID, t = GetTime() }
   tooltip:Show()
 end
 

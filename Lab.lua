@@ -15,7 +15,9 @@ local DAY = 86400
 local CUT = 0.05 -- the AH's cut: set for the market at the start of each test (FI:CutRate)
 LB.LOOKBACK = 60 * DAY   -- history used
 LB.MIN_DAYS = 7          -- an item needs this many days of prices to be tested
-LB.MIN_TRADES = 2        -- a result needs this many trades to be shown
+LB.FILTER_DAYS = 14      -- an odd day is judged against the median of this many days before it
+LB.MIN_TRADES = 3        -- a result needs this many trades to be shown (two can be luck)
+LB.UNDERCUT = 0.03       -- every sale is taken 3% under the day's price: you get undercut
 LB.MIN_WIN = 0.6         -- ...and to have made money on this share of them (one lucky week isn't a pattern)
 LB.DAY_NAMES = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
 LB.DAY_FULL = { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" }
@@ -37,38 +39,56 @@ function LB:Series(itemID, now)
   now = now or time()
   local realm = FI:Realm()
   local raw = realm and realm.items[itemID]
-  local it = FI.Pack:Walk(realm, itemID, raw, now - self.LOOKBACK)
+  -- (two weeks more than the test, for the first days' "usual price" below)
+  local it = FI.Pack:Walk(realm, itemID, raw, now - self.LOOKBACK - self.FILTER_DAYS * DAY)
   if not it or not it.h then return nil end
+  CUT = FI:CutRate() -- (the Profile tab tests without a Run)
   local tz = tzOffset(now)
   local list = FI.History.CandleSeries(it, DAY, tz)
-  local s = { days = {}, price = {}, sold = {} }
+  -- one deposit lost a trade: an auction undercut once expires and is posted again
+  -- (0 until a post of yours has taught Goonberg the deposit rate)
+  local s = { days = {}, price = {}, sold = {}, dep = FI.Auctions and FI.Auctions:DepositEach(itemID) or 0 }
   local from = now - self.LOOKBACK
-  local all = {}
+  -- A day priced by one odd listing (3x or a third of the usual) would make a fake
+  -- "pattern": those days are left out. "Usual" is the median of the two weeks before
+  -- that day, never of days after it: a replay can't know what came later (a whole
+  -- period's median let a crash next month decide which days count this month).
+  -- Days left out still count toward later days' usual price, so a lasting move
+  -- becomes the new normal after a while instead of being thrown out for good.
+  local closes = {}
   for _, c in ipairs(list) do
-    if c.t >= from and c.c and c.c > 0 then all[#all + 1] = c.c end
-  end
-  if #all == 0 then return s end
-  -- a day priced by one odd listing (3x or a third of the usual) would make a fake
-  -- "pattern": those days are left out
-  table.sort(all)
-  local med = all[math.floor((#all + 1) / 2)]
-  for _, c in ipairs(list) do
-    if c.t >= from and c.c and c.c > 0 and c.c <= med * 3 and c.c >= med / 3 then
+    if c.c and c.c > 0 then
       local d = math.floor((c.t + tz) / DAY)
-      s.days[#s.days + 1] = d
-      s.price[d] = c.c
-      s.sold[d] = c.v
+      if c.t >= from then
+        local prior = {}
+        for k = d - self.FILTER_DAYS, d - 1 do
+          if closes[k] then prior[#prior + 1] = closes[k] end
+        end
+        local med
+        if #prior > 0 then
+          table.sort(prior)
+          med = prior[math.floor((#prior + 1) / 2)]
+        end
+        if not med or (c.c <= med * 3 and c.c >= med / 3) then
+          s.days[#s.days + 1] = d
+          s.price[d] = c.c
+          s.sold[d] = c.v
+        end
+      end
+      closes[d] = c.c
     end
   end
   return s
 end
 
--- How a list of trades did. Each trade: { buyDay, sellDay, buy, sell }
-local function summarize(trades)
+-- How a list of trades did. Each trade: { buyDay, sellDay, buy, sell }. A sale counts
+-- LB.UNDERCUT under its day's price, after the AH cut, less one deposit (s.dep).
+local function summarize(trades, s)
   if #trades == 0 then return nil end
+  local dep = s and s.dep or 0
   local n, wins, sumPct, sumProfit, best, worst = #trades, 0, 0, 0, -math.huge, math.huge
   for _, tr in ipairs(trades) do
-    local profit = tr.sell * (1 - CUT) - tr.buy
+    local profit = tr.sell * (1 - LB.UNDERCUT) * (1 - CUT) - tr.buy - dep
     local pct = profit / tr.buy * 100
     tr.profit, tr.pct = profit, pct
     if profit > 0 then wins = wins + 1 end
@@ -89,14 +109,14 @@ function LB:WeeklyFlip(s, buyDow, sellDow)
       trades[#trades + 1] = { buyDay = d, sellDay = d + hold, buy = s.price[d], sell = s.price[d + hold] }
     end
   end
-  local r = summarize(trades)
+  local r = summarize(trades, s)
   if r then r.buyDow, r.sellDow, r.hold = buyDow, sellDow, hold end
   return r
 end
 
 LB.MIN_EDGE = 3           -- % average return a result needs, after the cut
 LB.MIN_LISTED = 0.75      -- share of days in its span an item must have a price on
-LB.FIRM_TRADES = 3        -- fewer trades than this: shown as early
+LB.FIRM_TRADES = 5        -- fewer trades than this: shown as early
 LB.SHARE = 0.1            -- of a day's estimated sales, what one player can sell at a time
 
 ---The weekly flip for an item. Days you pick are tested as they are. A day left as nil
@@ -137,7 +157,7 @@ function LB:BestWeekly(s, buyDow, sellDow)
       end
     end
   end
-  local r = summarize(trades)
+  local r = summarize(trades, s)
   if not r then return nil end
   r.buyDow, r.sellDow, r.walk = lastB, lastS, true
   if r.n >= self.MIN_TRADES and r.wins / r.n >= self.MIN_WIN then return r end
@@ -187,7 +207,7 @@ function LB:Dip(s, dip, maxHold)
     holding.sellDay, holding.sell, holding.open = last, s.price[last], true
     trades[#trades + 1] = holding
   end
-  local r = summarize(trades)
+  local r = summarize(trades, s)
   if r then r.dip, r.maxHold, r.open = dip, maxHold, holding end
   return r
 end
@@ -326,8 +346,14 @@ function LB:Run(opts)
     extra = craftMats(realm)
   end
   local ids = {}
+  -- items Goonberg Data has prices for are tested too, even ones you never scanned
+  -- (their history comes from the pack; each still needs LB.MIN_DAYS days to count)
+  local packed = FI.Pack:Items(realm) or {}
+  for id in pairs(packed) do
+    if type(id) == "number" and self:InBasket(id, opts.basket, extra) then ids[#ids + 1] = id end
+  end
   for id, it in pairs(realm.items) do
-    if it.h and #it.h >= FI.History.STRIDE * self.MIN_DAYS and self:InBasket(id, opts.basket, extra) then
+    if not packed[id] and it.h and #it.h >= FI.History.STRIDE * self.MIN_DAYS and self:InBasket(id, opts.basket, extra) then
       ids[#ids + 1] = id
     end
   end
@@ -347,7 +373,14 @@ function LB:Coverage()
       if not last or t > last then last = t end
     end
   end
+  -- and the days Goonberg Data covers
+  local packT = FI.Pack:Time(realm)
+  if packT then
+    first, last = math.min(first or packT, packT), math.max(last or packT, packT)
+    for day in pairs(FI.Pack:Days(realm)) do first = math.min(first, day * DAY) end
+  end
   if not first then return 0 end
   first = math.max(first, time() - self.LOOKBACK)
-  return math.floor((last - first) / DAY) + 1, first
+  if last < first then return 0 end
+  return math.floor(last / DAY) - math.floor(first / DAY) + 1, first
 end
