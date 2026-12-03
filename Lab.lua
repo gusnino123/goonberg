@@ -42,6 +42,8 @@ function LB:Series(itemID, now)
   -- (two weeks more than the test, for the first days' "usual price" below)
   local it = FI.Pack:Walk(realm, itemID, raw, now - self.LOOKBACK - self.FILTER_DAYS * DAY)
   if not it or not it.h then return nil end
+  local trusted = FI.History.TrustedHistory(it)
+  if trusted ~= it.h then it = { h = trusted } end
   CUT = FI:CutRate() -- (the Profile tab tests without a Run)
   local tz = tzOffset(now)
   local list = FI.History.CandleSeries(it, DAY, tz)

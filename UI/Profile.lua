@@ -149,6 +149,7 @@ function T:DrawProfile(id)
   local now = time()
   local it = id and FI:Item(id)
   local H = FI.History
+  local advisory = id and FI:Price(id)
   local st = it and it.mkt and H.Stats(it, now)
   local lt = it and H.LongTerm(it, now)
   local LB = FI.Lab
@@ -243,8 +244,8 @@ function T:DrawProfile(id)
     local e = FI.Crafting:Evaluate(rec)
     local each = e.cost and e.complete and e.cost / (rec.n or 1)
     row = row + 1; m:Set(row, "Craft cost each", each and FI.Coins(each) or "missing prices")
-    if each and it and it.mkt then
-      local margin = (it.mkt * (1 - FI:CutRate()) - each) / each * 100
+    if each and advisory then
+      local margin = (advisory * (1 - FI:CutRate()) - each) / each * 100
       row = row + 1; m:Set(row, "Crafting margin (after cut)", FI.Percent(margin), pctColor(margin))
     end
     table.sort(crafters)
@@ -268,8 +269,7 @@ function T:DrawProfile(id)
       for i = 1, #r.r, 2 do
         if r.r[i] == id and not seen[r.o] then
           seen[r.o] = true
-          local o = FI:Item(r.o)
-          outs[#outs + 1] = { id = r.o, qty = r.r[i + 1], price = o and o.mkt or 0 }
+          outs[#outs + 1] = { id = r.o, qty = r.r[i + 1], price = FI:Price(r.o) or 0 }
         end
       end
     end)
@@ -290,7 +290,7 @@ function T:DrawProfile(id)
     local all = FI.GetItemCount(id, true) or bags
     y:Set(1, "In your bags", FI.Number(bags))
     y:Set(2, "In your bank", FI.Number(all - bags))
-    y:Set(3, "Worth (market)", it and it.mkt and all > 0 and FI.Coins(it.mkt * all) or "-")
+    y:Set(3, "Worth (market)", advisory and all > 0 and FI.Coins(advisory * all) or "-")
     local wv = FI:Realm().watch[id]
     y:Set(4, "Watching", FI.Alerts:IsWatched(id) and "yes" or "no")
     y:Set(5, "Alert below", wv and wv.below and FI.Coins(wv.below) or "-")

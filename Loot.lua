@@ -293,7 +293,7 @@ end
 
 local function priceOf(id)
   local it = FI:Item(id)
-  return it and it.mkt, it
+  return FI:Price(id), it
 end
 
 -- Rows: one per item and where it drops. Cached until loot or prices change.

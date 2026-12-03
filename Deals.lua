@@ -113,7 +113,7 @@ end
 -- usually only a couple listed at a time.
 local function isRare(it, lt, realmDays)
   if realmDays >= 5 and lt.days / realmDays <= 0.5 then return true end
-  local h, n, total = it.h, 0, 0
+  local h, n, total = FI.History.TrustedHistory(it), 0, 0
   for i = 1, #h, STRIDE_OF_HISTORY do
     if h[i + 1] > 0 then n = n + 1; total = total + (h[i + 2] or 0) end
   end
@@ -157,6 +157,7 @@ local function cutoffFor(worth, margin) return worth / (1 + margin) end
 ---@param now integer
 ---@return GT.Deal?
 local function evaluate(id, it, now)
+  if not FI.History.CurrentTrusted(it) then return nil end
   local levels, qtyKnown = listings(it)
   local cheapest = levels[1]
   -- the item can change between queuing and evaluating (a new scan landed)
@@ -434,7 +435,7 @@ end
 local function candidates(realm, now, maxAge)
   local ids = {}
   for id, it in pairs(realm.items) do
-    if it.min and it.seen and now - it.seen <= maxAge then ids[#ids + 1] = id end
+    if FI.History.CurrentTrusted(it) and it.min and it.seen and now - it.seen <= maxAge then ids[#ids + 1] = id end
   end
   return ids
 end

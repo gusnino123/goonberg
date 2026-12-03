@@ -211,6 +211,7 @@ end
 
 -- Does the pack's price (from tPack) beat the item's own?
 local function packWins(it, tPack)
+  if it and not H.CurrentTrusted(it) then return true end
   if not it or not it.mkt or it.mkt <= 0 then return true end
   local seen, imported = it.seen or 0, it.imported or 0
   -- Auctionator's price is one day's lowest listing: a scan of the whole market is better
@@ -319,7 +320,7 @@ function FI:Price(itemID, realm)
     local p, _, t = newest(pk, s)
     if p and packWins(own, t) then return p end
   end
-  return own and own.mkt
+  return H.CurrentTrusted(own) and own.mkt or nil
 end
 
 ---Is the item's price one from the pack? (Then `imported` says when it's from.)

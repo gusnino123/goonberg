@@ -969,7 +969,7 @@ function L:PriceByName(name, own)
   end
   if own then
     local it = id and realm.items[id]
-    return it and it.mkt, id or nil
+    return FI.History.CurrentTrusted(it) and it.mkt or nil, id or nil
   end
   return id and FI:Price(id, realm) or nil, id or nil
 end

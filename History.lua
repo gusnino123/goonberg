@@ -22,6 +22,13 @@ FI.History = H
 ---@field shared boolean?  the latest price came from a guildmate's scan
 ---@field src string?      where an `imported` price came from
 ---@field packT integer?   (views only, see Pack.lua) the price is the pack's, from this time
+---@field guildUntrusted table<integer, true>? guild history retained for charts but excluded from advice
+---@field ownMkt integer?  market price from the latest local scan
+---@field ownMin integer?  lowest unit price from the latest local scan
+---@field ownQty integer?  quantity from the latest local scan
+---@field ownCnt integer?  listings from the latest local scan
+---@field ownSeen integer? time of the latest local scan for this item
+---@field sharedTrusted boolean? latest shared current price passed local or peer corroboration
 
 ---@class GT.LongTerm
 ---@field historical number  60-day median of daily prices ("usual price")
@@ -35,6 +42,51 @@ H.STRIDE = 4
 local STRIDE = H.STRIDE
 local DAY = 86400
 H.DAY = DAY
+
+-- Guild history from one responder is useful context on charts, but it is not evidence
+-- strong enough for prices that recommend a trade. Keep its provenance beside the flat
+-- history so existing saved data and chart behavior stay compatible. Unmarked history
+-- predating this field remains usable; new remote points are always marked at ingestion.
+function H.TrustedHistory(it)
+  local h = it and it.h or {}
+  local untrusted = it and it.guildUntrusted
+  if not untrusted or not next(untrusted) then return h end
+  local out, n = {}, 0
+  for i = 1, #h, STRIDE do
+    if not untrusted[h[i]] then
+      out[n + 1], out[n + 2], out[n + 3], out[n + 4] = h[i], h[i + 1], h[i + 2], h[i + 3]
+      n = n + STRIDE
+    end
+  end
+  return out
+end
+
+function H.CurrentTrusted(it)
+  return it ~= nil and it.src ~= "guild history" and (not it.shared or it.sharedTrusted == true)
+end
+
+-- Older saved variables did not retain per-point provenance. If their current source
+-- identifies guild data, preserve every point for charts but keep the whole ambiguous
+-- legacy series out of advice until new trusted observations are recorded.
+function H.QuarantineLegacyGuild(realm)
+  for _, it in pairs(realm and realm.items or {}) do
+    if (it.shared or it.src == "guild history") and not it.sharedTrusted then
+      it.guildUntrusted = it.guildUntrusted or {}
+      for i = 1, #(it.h or {}), STRIDE do it.guildUntrusted[it.h[i]] = true end
+    end
+  end
+end
+
+local function trimGuildUntrusted(it)
+  local marked = it.guildUntrusted
+  if not marked then return end
+  local keep = {}
+  for i = 1, #(it.h or {}), STRIDE do
+    local t = it.h[i]
+    if marked[t] then keep[t] = true end
+  end
+  it.guildUntrusted = next(keep) and keep or nil
+end
 
 -- Units that left the AH at point i of a history (i: the index of its time): the drop
 -- recorded there, unless the next scan, within 3 hours, has (nearly) all of them back.
@@ -87,8 +139,8 @@ end
 -- Are sales rising or falling? Est. sold per watched hour over the last 3 days against
 -- the 7 days before them (1 = steady, 2 = twice as many). nil without scans in both.
 function H.VolumeTrend(it, now)
-  local h = it and it.h
-  if not h then return nil end
+  local h = H.TrustedHistory(it)
+  if not h[1] then return nil end
   local soldA, watchA, soldB, watchB = 0, 0, 0, 0
   local split, from = now - 3 * DAY, now - 10 * DAY
   for i = #h - STRIDE + 1, STRIDE + 1, -STRIDE do
@@ -149,7 +201,7 @@ end
 -- Thins old history so saved data stays small:
 -- every scan for 2 days, one point per 6 hours up to 14 days, one per day up to 90 days.
 -- Merged points keep the latest price and quantity and add up est. sold.
-function H.Compact(h, now, stride, sumField)
+function H.Compact(h, now, stride, sumField, guildUntrusted)
   stride = stride or STRIDE
   local out = {}
   local lastBucket, lastIdx
@@ -163,13 +215,19 @@ function H.Compact(h, now, stride, sumField)
       if age > 14 * DAY then bucket = -1 - math.floor(t / DAY)
       elseif age > 2 * DAY then bucket = math.floor(t / 21600) end
       if bucket and bucket == lastBucket then
-        local prevSum = sumField and out[lastIdx + sumField - 1] or 0
-        for k = 0, stride - 1 do
-          local v = h[i + k]
-          if k == 1 and stride == STRIDE and v == 0 then v = out[lastIdx + 1] end
-          out[lastIdx + k] = v
+        local oldMarked = guildUntrusted and guildUntrusted[out[lastIdx]]
+        local newMarked = guildUntrusted and guildUntrusted[t]
+        if oldMarked and not newMarked then
+          for k = 0, stride - 1 do out[lastIdx + k] = h[i + k] end
+        elseif oldMarked == newMarked then
+          local prevSum = sumField and out[lastIdx + sumField - 1] or 0
+          for k = 0, stride - 1 do
+            local v = h[i + k]
+            if k == 1 and stride == STRIDE and v == 0 then v = out[lastIdx + 1] end
+            out[lastIdx + k] = v
+          end
+          if sumField then out[lastIdx + sumField - 1] = prevSum + h[i + sumField - 1] end
         end
-        if sumField then out[lastIdx + sumField - 1] = prevSum + h[i + sumField - 1] end
       else
         lastIdx = #out + 1
         for k = 0, stride - 1 do out[lastIdx + k] = h[i + k] end
@@ -186,7 +244,8 @@ end
 local function countAdd(it, itemID, now)
   it.adds = (it.adds or 0) + 1
   if it.adds >= 24 then
-    it.h = H.Compact(it.h, now, STRIDE, 4)
+    it.h = H.Compact(it.h, now, STRIDE, 4, it.guildUntrusted)
+    trimGuildUntrusted(it)
     it.adds = itemID % 12
   end
 end
@@ -214,7 +273,7 @@ end
 -- scan keeps the old price, the second takes the lower of the two. Drops count at once.
 H.RISE_CHECK = 1.25
 local function confirmRise(it, mkt, t, prevT)
-  local was = it.mkt
+  local was = H.CurrentTrusted(it) and it.mkt
   if mkt <= 0 or not was or was <= 0 or not it.seen or t - it.seen > 12 * 3600 or mkt <= was * H.RISE_CHECK then
     it.raw, it.rawT = nil, nil
     return mkt
@@ -260,7 +319,7 @@ end
 ---@param depth number[]?
 ---@param soon number[]? units about to run out, from Scanner.lua
 ---@return GT.Item
-function H.Record(realm, itemID, now, mkt, minPrice, qty, listings, depth, soon)
+function H.Record(realm, itemID, now, mkt, minPrice, qty, listings, depth, soon, shared)
   local it = realm.items[itemID]
   if not it then
     it = { h = {} }
@@ -268,10 +327,12 @@ function H.Record(realm, itemID, now, mkt, minPrice, qty, listings, depth, soon)
   end
   local h = it.h
   local n = #h
+  local trusted = H.TrustedHistory(it)
+  local tn = #trusted
   local sold = 0
-  if qty > 0 then mkt = confirmRise(it, mkt, now, n >= STRIDE and h[n - STRIDE + 1] or nil) end
-  if n >= STRIDE then
-    local prevT, prevQ = h[n - STRIDE + 1], h[n - STRIDE + 3]
+  if qty > 0 then mkt = confirmRise(it, mkt, now, tn >= STRIDE and trusted[tn - STRIDE + 1] or nil) end
+  if tn >= STRIDE then
+    local prevT, prevQ = trusted[tn - STRIDE + 1], trusted[tn - STRIDE + 3]
     -- Units that vanished since the last scan were bought (or cancelled/expired).
     -- Only trusted when scans are close together. Those that were about to run out
     -- at the last scan (our own, which read the time left) are taken as expired.
@@ -288,10 +349,21 @@ function H.Record(realm, itemID, now, mkt, minPrice, qty, listings, depth, soon)
   end
   it.xs, it.xm = soon and soon[1] or nil, soon and soon[2] or nil
   it.xt = soon and now or nil
+  -- A local observation at the exact timestamp of a chart-only row replaces it.
+  if it.guildUntrusted and it.guildUntrusted[now] then
+    for i = n - STRIDE + 1, 1, -STRIDE do
+      if h[i] == now then
+        for _ = 1, STRIDE do table.remove(h, i) end
+        n = #h
+        break
+      end
+    end
+  end
   h[n + 1] = now
   h[n + 2] = mkt
   h[n + 3] = qty
   h[n + 4] = sold
+  if it.guildUntrusted then it.guildUntrusted[now] = nil end
 
   if qty > 0 then
     it.mkt = mkt
@@ -307,6 +379,15 @@ function H.Record(realm, itemID, now, mkt, minPrice, qty, listings, depth, soon)
   it.cnt = listings
   it.d = depth
   it.dt = depth and now or nil -- depth is only trusted from the scan that made it
+  if qty > 0 and shared then
+    it.shared, it.sharedTrusted = true, true
+  elseif qty > 0 then
+    -- Local scans are the authority a later guild observation may corroborate.
+    it.shared, it.sharedTrusted = nil, nil
+  end
+  if not shared then
+    it.ownMkt, it.ownMin, it.ownQty, it.ownCnt, it.ownSeen = mkt, minPrice, qty, listings, now
+  end
 
   countAdd(it, itemID, now)
   return it
@@ -314,12 +395,12 @@ end
 
 -- An item that isn't listed any more at time t, though we have it as listed. Returns true
 -- when that was news. What's newer than t stays.
-function H.RecordGone(realm, itemID, t)
+function H.RecordGone(realm, itemID, t, shared)
   local it = realm.items[itemID]
   if not it or (it.qty or 0) == 0 or not it.seen or it.seen >= t then return false end
-  local h = it.h
+  local h = H.TrustedHistory(it)
   if #h > 0 and h[#h - STRIDE + 1] >= t then return false end
-  H.Record(realm, itemID, t, 0, nil, 0, 0, nil)
+  H.Record(realm, itemID, t, 0, nil, 0, 0, nil, nil, shared)
   return true
 end
 
@@ -356,7 +437,7 @@ end
 ---@return integer?
 function H.PriceAt(it, t, maxAge)
   if not it then return nil end
-  return priceAt(it.h or {}, t, maxAge and (t - maxAge) or nil)
+  return priceAt(H.TrustedHistory(it), t, maxAge and (t - maxAge) or nil)
 end
 
 local function change(from, to)
@@ -379,8 +460,13 @@ local LONGEST = WIN_LIST[#WIN_LIST][2]
 ---@return table stats  price, min, qty, listings, seen, change per window (c15, c1, ...), sold per window, soldPerDay
 function H.Stats(it, now)
   now = now or time()
-  local h = it.h or {}
-  local s = { price = it.mkt, min = it.min, qty = it.qty or 0, listings = it.cnt or 0, seen = it.seen }
+  local h = H.TrustedHistory(it)
+  local current = H.CurrentTrusted(it)
+  local s = {
+    price = current and it.mkt or nil, min = current and it.min or nil,
+    qty = current and (it.qty or 0) or 0, listings = current and (it.cnt or 0) or 0,
+    seen = current and it.seen or nil,
+  }
   -- Changes are measured back from the item's latest price (not from "now"), so an
   -- item last seen yesterday shows how it moved up to then. The reference price for
   -- a window of length w is the last point at or before ref - w but no older than
@@ -425,7 +511,7 @@ function H.Stats(it, now)
   end
   for k = 1, #WIN_LIST do
     local key = WIN_LIST[k][1]
-    s[key] = found[key] and change(found[key], it.mkt) or nil
+    s[key] = current and found[key] and change(found[key], it.mkt) or nil
   end
   s.sold15, s.sold1, s.sold6, s.sold12, s.sold24, s.sold7 = sold15, sold1, sold6, sold12, sold24, sold7
   s.watched = watched
@@ -535,8 +621,8 @@ function H.UpdateIndex(realm, prevPrices, now)
     local it = realm.items[itemID]
     if it and it.seen == now and it.mkt and it.mkt > 0 and prev > 0 and (it.qty or 0) >= INDEX_MIN_QTY then
       local _, _, _, _, _, classID = FI.GetItemInfoInstant(itemID)
-      local h = it.h
-      local prevQty = h and #h >= 2 * STRIDE and h[#h - 2 * STRIDE + 3] or 0
+      local h = H.TrustedHistory(it)
+      local prevQty = #h >= 2 * STRIDE and h[#h - 2 * STRIDE + 3] or 0
       if classID ~= 2 and classID ~= 4 and prevQty >= INDEX_MIN_QTY then
         local sold = sold7(h, now)
         if sold >= INDEX_MIN_SOLD then
@@ -683,8 +769,9 @@ end
 -- Adds outside history to an item. `points` is a list of { t, mkt, qty }.
 -- By default (Auctionator, daily data) a point is skipped when the item already has
 -- data that day. With opts.fine (guild catch-up, intraday data) a point is skipped
--- only when one already exists within 10 minutes of it. Importing twice, or next to
--- your own scans, never double counts. Returns how many points were added.
+-- only when one already exists within 10 minutes of it. opts.untrusted retains remote
+-- context for charts without promoting it or changing trusted sales. Importing twice,
+-- or next to your own scans, never double counts. Returns how many points were added.
 local OWN_PRICE_WINS = 2 * DAY -- a scan of yours (or a guildmate's) this recent is the price
 local function byTime(a, b) return a[1] < b[1] end
 -- (Imports call this for thousands of items in a row, so it builds no lookup tables
@@ -692,12 +779,11 @@ local function byTime(a, b) return a[1] < b[1] end
 -- walk along each does the job. The old way's garbage showed up as stutters later.)
 function H.Merge(realm, itemID, points, opts)
   local fine = opts and opts.fine
+  local untrusted = opts and opts.untrusted
   local it = realm.items[itemID]
-  if not it then
-    it = { h = {} }
-    realm.items[itemID] = it
-  end
-  local h = it.h
+  -- Do not create an item merely because an import named it.  Imports include guild
+  -- messages, and a rejected/duplicate point must not leave a permanent empty record.
+  local h = it and it.h or {}
   local nh = #h
   for k = 2, #points do
     if points[k][1] < points[k - 1][1] then table.sort(points, byTime); break end
@@ -705,6 +791,7 @@ function H.Merge(realm, itemID, points, opts)
 
   -- Which points are new. j walks the history: the first point at or after this one
   -- (fine) or on or after its day (daily).
+  local existing = untrusted and h or H.TrustedHistory(it)
   local accept, j, lastAdded = nil, 1, nil
   for k = 1, #points do
     local p = points[k]
@@ -712,14 +799,14 @@ function H.Merge(realm, itemID, points, opts)
       local t, taken = p[1], false
       if fine then
         -- skipped when any point we have (or just added) is within 10 minutes of it
-        while j <= nh and h[j] < t do j = j + STRIDE end
-        taken = (j <= nh and h[j] - t < 600) or (j > STRIDE and t - h[j - STRIDE] < 600)
+        while j <= #existing and existing[j] < t do j = j + STRIDE end
+        taken = (j <= #existing and existing[j] - t < 600) or (j > STRIDE and t - existing[j - STRIDE] < 600)
           or (lastAdded ~= nil and t - lastAdded < 600)
       else
         -- skipped when that day already has a point
         local day = math.floor(t / DAY)
-        while j <= nh and math.floor(h[j] / DAY) < day do j = j + STRIDE end
-        taken = (j <= nh and math.floor(h[j] / DAY) == day)
+        while j <= #existing and math.floor(existing[j] / DAY) < day do j = j + STRIDE end
+        taken = (j <= #existing and math.floor(existing[j] / DAY) == day)
           or (lastAdded ~= nil and math.floor(lastAdded / DAY) == day)
       end
       if not taken then
@@ -731,12 +818,21 @@ function H.Merge(realm, itemID, points, opts)
   end
   if not accept then return 0 end
 
+  if not it then
+    it = { h = {} }
+    realm.items[itemID] = it
+  end
+
   -- The merged history, in time order
   local out, n, i, a = {}, 0, 1, 1
   local prevT, prevQ
   while i <= nh or a <= #accept do
     local p = accept[a] and points[accept[a]]
     local t, m, q, s
+    if p and i <= nh and p[1] == h[i] and it.guildUntrusted and it.guildUntrusted[h[i]] then
+      it.guildUntrusted[h[i]] = nil
+      i = i + STRIDE
+    end
     if p and (i > nh or p[1] < h[i]) then
       t, m, q, s = p[1], p[2], p[3] or 0, 0
       a = a + 1
@@ -744,7 +840,7 @@ function H.Merge(realm, itemID, points, opts)
       t, m, q, s = h[i], h[i + 1], h[i + 2], h[i + 3]
       i = i + STRIDE
     end
-    if fine then
+    if fine and not untrusted and not (it.guildUntrusted and it.guildUntrusted[t]) then
       -- sales between close points can be estimated across the merged series
       if prevT then s = (t - prevT <= 12 * 3600 and prevQ > q) and (prevQ - q) or 0 end
       prevT, prevQ = t, q
@@ -753,13 +849,22 @@ function H.Merge(realm, itemID, points, opts)
     n = n + STRIDE
   end
   it.h = out
-  local lastT, lastM, lastQ = out[n - 3], out[n - 2], out[n - 1]
-  if fine then
+  if untrusted then
+    it.guildUntrusted = it.guildUntrusted or {}
+    for _, k in ipairs(accept) do it.guildUntrusted[points[k][1]] = true end
+  end
+  trimGuildUntrusted(it)
+  if untrusted then return #accept end
+  local latest = n - STRIDE + 1
+  while latest > 0 and it.guildUntrusted and it.guildUntrusted[out[latest]] do latest = latest - STRIDE end
+  if latest < 1 then return #accept end
+  local lastT, lastM, lastQ = out[latest], out[latest + 1], out[latest + 2]
+  if fine and not untrusted then
     -- guild data: the newest point becomes the current price (lowest-now is unknown)
     if not it.seen or lastT > it.seen then
-      it.mkt, it.qty, it.seen, it.min, it.shared, it.src = lastM, lastQ, lastT, nil, true, nil
+      it.mkt, it.qty, it.seen, it.min, it.shared, it.sharedTrusted, it.src = lastM, lastQ, lastT, nil, true, true, nil
     end
-  elseif lastT > (it.seen or 0) and not (it.seen and time() - it.seen < OWN_PRICE_WINS) then
+  elseif not untrusted and lastT > (it.seen or 0) and not (it.seen and time() - it.seen < OWN_PRICE_WINS) then
     -- Daily data from elsewhere (Auctionator, older guild history) only becomes the
     -- current price when you have no recent price of your own: Auctionator keeps the
     -- lowest single listing it saw that day, which can be one cheap auction that was
@@ -767,6 +872,7 @@ function H.Merge(realm, itemID, points, opts)
     it.mkt = lastM
     it.imported = math.min(lastT, time()) -- (points sit at midday: never "newer than now")
     it.src = opts and opts.source or "import"
+    it.shared, it.sharedTrusted = nil, nil
   end
   return #accept
 end
@@ -782,26 +888,46 @@ function H.RecordShared(realm, itemID, t, mkt, minPrice, qty, listings)
   end
   local h = it.h
   local n = #h
+  local trusted = H.TrustedHistory(it)
+  local tn = #trusted
   -- (one that just sold out and is listed again is news, however soon)
-  local back = n > 0 and h[n - STRIDE + 3] == 0 and h[n - STRIDE + 1] < t
+  local back = tn > 0 and trusted[tn - STRIDE + 3] == 0 and trusted[tn - STRIDE + 1] < t
+  local promote
   if not back then
     for i = n - STRIDE + 1, math.max(1, n - STRIDE * 8), -STRIDE do
-      if h[i] and math.abs(h[i] - t) < 600 then return false end
+      if h[i] and math.abs(h[i] - t) < 600 then
+        if it.guildUntrusted and it.guildUntrusted[h[i]] then promote = i; break end
+        return false
+      end
     end
+  end
+  if promote then
+    local oldT = h[promote]
+    local current = oldT > (it.seen or 0)
+    if current then mkt = confirmRise(it, mkt, t, tn >= STRIDE and trusted[tn - STRIDE + 1] or nil) end
+    h[promote + 1], h[promote + 2], h[promote + 3] = mkt, qty, 0
+    it.guildUntrusted[oldT] = nil
+    trimGuildUntrusted(it)
+    if not current then return true end
+    it.mkt, it.min, it.qty, it.cnt, it.seen = mkt, minPrice, qty, listings, oldT
+    it.shared, it.sharedTrusted, it.src = true, true, nil
+    return true
   end
   if n > 0 and h[n - STRIDE + 1] > t then
     -- older than what we have: slot it in by day
     return H.Merge(realm, itemID, { { t, mkt, qty } }) > 0
   end
   local sold = 0
-  if qty > 0 then mkt = confirmRise(it, mkt, t, n >= STRIDE and h[n - STRIDE + 1] or nil) end
-  if n >= STRIDE then
-    local prevT, prevQ = h[n - STRIDE + 1], h[n - STRIDE + 3]
+  if qty > 0 then mkt = confirmRise(it, mkt, t, tn >= STRIDE and trusted[tn - STRIDE + 1] or nil) end
+  if tn >= STRIDE then
+    local prevT, prevQ = trusted[tn - STRIDE + 1], trusted[tn - STRIDE + 3]
     if t - prevT <= 12 * 3600 and prevQ > qty then sold = prevQ - qty end
   end
   h[n + 1], h[n + 2], h[n + 3], h[n + 4] = t, mkt, qty, sold
+  if it.guildUntrusted then it.guildUntrusted[t] = nil end
   it.mkt, it.min, it.qty, it.cnt, it.seen = mkt, minPrice, qty, listings, t
   it.shared = true
+  it.sharedTrusted = true
   it.src = nil
   countAdd(it, itemID, t)
   return true
@@ -816,8 +942,8 @@ end
 -- is left out, so a cheap listing being judged can't drag its own yardstick down.
 -- ---------------------------------------------------------------------------
 local function dailyValues(it, now, days)
-  local h = it.h
-  if not h then return {} end
+  local h = H.TrustedHistory(it)
+  if not h[1] then return {} end
   local byDay, order = {}, {}
   for i = 1, #h, STRIDE do
     local t, m = h[i], h[i + 1]
@@ -876,8 +1002,8 @@ function H.RecentValue(it, now, days)
 end
 
 function H.FairValue(it, now)
-  local h = it.h
-  if not h then return nil end
+  local h = H.TrustedHistory(it)
+  if not h[1] then return nil end
   local first, last, points = nil, nil, 0
   for i = 1, #h, STRIDE do
     if h[i + 1] > 0 and now - h[i] <= 14 * DAY and h[i] ~= it.seen then
@@ -940,6 +1066,10 @@ function H.RepairImportedPrices(realm)
   return fixed
 end
 FI:On("PLAYER_LOGIN", function()
+  if FI.db and not FI.db.guildHistoryMigrated then
+    for _, realm in pairs(FI.db.realms or {}) do H.QuarantineLegacyGuild(realm) end
+    FI.db.guildHistoryMigrated = true
+  end
   if not FI.db or FI.db.repairedImports then return end
   local ok, fixed = pcall(H.RepairImportedPrices, FI:Market("home"))
   FI.db.repairedImports = true

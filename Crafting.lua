@@ -137,7 +137,7 @@ local function priceSource(it)
 end
 K.PriceSource = priceSource
 local function freshMarket(it, maxAge)
-  if not it or not it.mkt or it.mkt <= 0 then return nil end
+  if not FI.History.CurrentTrusted(it) or not it.mkt or it.mkt <= 0 then return nil end
   local t = math.max(it.seen or 0, it.imported or 0)
   if time() - t > (maxAge or K.MAX_PRICE_AGE) then return nil end
   return it.mkt, t, priceSource(it)

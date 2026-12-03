@@ -150,7 +150,7 @@ end
 -- when the price moves back.
 -- ---------------------------------------------------------------------------
 function A:Check(itemID, w, it, quiet)
-  if not it or not it.min then return end
+  if not FI.History.CurrentTrusted(it) or not it.min then return end
   local price = it.min
   local name = FI:ItemName(itemID)
   local fired = false

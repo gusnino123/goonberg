@@ -28,11 +28,11 @@ Type **`/goon`** in game to open it, or click the gold coin button on your minim
 **2. Everything works away from the AH.** Close the AH and the charts, overview, tooltips and crafting margins keep working from your saved data, anywhere in the world. Prices are as fresh as the last scan, yours or your guild's.
 
 **3. Guild sync.** Every guildmate running Goonberg shares their scans with the rest of the guild over the game's addon channel. It's kept light: it sends nothing unless a guildmate runs Goonberg, and after that only items whose price or quantity changed:
-- **Live:** when a guildmate scans, your prices update within minutes wherever you are, and your price alerts can fire from their scan.
+- **Live:** matching scans from two guildmates, or one matching your recent scan, update prices wherever you are and can fire price alerts.
 - **Catch-up:** when you log in after being away, a guildmate fills in everything they scanned while you were gone, so your charts have no gaps.
 - **New installs:** if you have little history, a guildmate sends you up to 21 days of daily prices at login.
 
-Only your own scans are sent, nothing is relayed twice, and price data is only accepted from guildmates (guild messages, or whispered answers from someone on your guild roster or already heard on the guild channel; before the roster loads, other whispers are refused). One item in a guildmate's scan priced over 3x (or under a third of) what you saw in the last 2 days, or listed 5x as much, is skipped; the rest of the scan is kept.
+Only your own scans are sent, nothing is relayed twice, and price data is only accepted from guildmates (guild messages, or a nonce-bound whispered answer from the responder selected for that request; before the roster loads, other whispers are refused). A live guild price becomes current only when it closely matches your recent scan or a second guildmate's observation. History from one responder still fills charts, but is kept out of deal values, crafting estimates, strategy results, alerts, and sell-price safeguards. Impossible item, time, price, quantity, and listing fields are rejected before anything is saved, and the existing outlier checks still apply after corroboration.
 
 **4. Auctionator import.** If you've used Auctionator, Goonberg adds every day of price history it remembers to your charts at each login, so you start with weeks of history.
 

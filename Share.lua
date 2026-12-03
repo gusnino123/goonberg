@@ -27,7 +27,7 @@ function SH:Collect(now)
     if shareable(key) then
       local m = { items = {} }
       for id, it in pairs(realm.items or {}) do
-        local h = it.h
+        local h = FI.History.TrustedHistory(it)
         if type(id) == "number" and h and #h >= 4 then
           local keep = {}
           for i = 1, #h - 3, 4 do
