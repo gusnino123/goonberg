@@ -10,16 +10,44 @@ local C = FI.colors
 
 W.FONT = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
 W.NUMFONT = "Fonts\\ARIALN.TTF"
+W.BOLDFONT = W.FONT
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 W.WHITE = WHITE
 local NATIVE_BUTTON = "UIPanelButtonTemplate"
 local NATIVE_DROPDOWN = "WowStyle1DropdownTemplate"
 
--- Does the client have this Blizzard template? (making a frame from a missing one is an error)
+-- The skin (FI.SKINS in Core.lua), set at login before anything is built.
+--   W.flat: draw everything ourselves, none of the game's templates or art
+--   W.terminal: goonberg.io's take on the flat look (bands, key caps, inverse sort)
+W.skin, W.flat, W.terminal = FI.skin, false, false
+-- Can the client load this font file? (a missing one leaves text with no font at all,
+-- and setting text on that is an error: the skin's own files fall back to the game's)
+local probes = 0
+local function loads(path)
+  if not path then return false end
+  if not CreateFont then return true end
+  probes = probes + 1
+  local probe = CreateFont("GoonbergFontProbe" .. probes)
+  probe:SetFont(path, 12, "")
+  return probe:GetFont() ~= nil
+end
+function W.ApplySkin(skin)
+  W.skin = skin
+  W.flat, W.terminal = skin.flat and true or false, skin.terminal and true or false
+  local game = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
+  W.FONT = loads(skin.font) and skin.font or game
+  W.NUMFONT = loads(skin.numFont) and skin.numFont or (skin.font and W.FONT or "Fonts\\ARIALN.TTF")
+  W.BOLDFONT = loads(skin.boldFont) and skin.boldFont or W.FONT
+end
+
+-- Does the client have this Blizzard template? (making a frame from a missing one is an
+-- error). Every template asked about here is for the game's look, so a flat skin says no
+-- to all of them and gets the flat look throughout.
 local templates = {}
 ---@param name string
 ---@return boolean
 function W.HasTemplate(name)
+  if W.flat then return false end
   if templates[name] == nil then
     if C_XMLUtil and C_XMLUtil.GetTemplateInfo then
       templates[name] = C_XMLUtil.GetTemplateInfo(name) ~= nil
@@ -30,8 +58,9 @@ function W.HasTemplate(name)
   return templates[name]
 end
 
--- Does the client have this piece of interface art (an atlas)?
+-- Does the client have this piece of interface art (an atlas)? (a flat skin uses none)
 local function hasAtlas(name)
+  if W.flat then return false end
   return C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(name) ~= nil
 end
 
@@ -92,39 +121,57 @@ W.SIZE = {
 }
 
 -- Named font objects ("GoonbergNum14", "GoonbergText12"...), one per typeface, size and
--- outline. Every piece of text of a kind shares one, with the game's small drop shadow.
+-- outline. Every piece of text of a kind shares one, with the game's small drop shadow
+-- (none in a skin without glows).
 local fonts = {}
+local function shade(f)
+  if W.skin.shadow == false then
+    f:SetShadowOffset(0, 0)
+    f:SetShadowColor(0, 0, 0, 0)
+  else
+    f:SetShadowOffset(1, -1)
+    f:SetShadowColor(0, 0, 0, 1)
+  end
+end
 ---@param size number
 ---@param num boolean?  the number font (Arial Narrow, whose digits all have one width)
 ---@param flags string?  "OUTLINE" and the like
-function W.Font(size, num, flags)
+---@param bold boolean?  the skin's bold face (the game font has one weight: the same)
+function W.Font(size, num, flags, bold)
   flags = flags or ""
-  local name = ("Goonberg%s%d%s"):format(num and "Num" or "Text", size, (flags:gsub("%W", "")))
+  -- (the skin's own fonts get their own names: one made before the skin was set stays as it was)
+  local name = ("Goonberg%s%s%d%s"):format(W.skin.font and "Skin" or "", bold and "Bold" or num and "Num" or "Text", size, (flags:gsub("%W", "")))
   local f = fonts[name]
   if f == nil then
     f = CreateFont and CreateFont(name) or false
     if f then
-      f:SetFont(num and W.NUMFONT or W.FONT, size, flags)
-      f:SetShadowOffset(1, -1)
-      f:SetShadowColor(0, 0, 0, 1)
+      f:SetFont(bold and W.BOLDFONT or num and W.NUMFONT or W.FONT, size, flags)
+      shade(f)
     end
     fonts[name] = f
   end
   return f or nil
 end
 
-function W.Text(parent, size, color, num, flags)
-  local fs = parent:CreateFontString(nil, "OVERLAY")
+-- The size text of a kind is drawn at. The terminal has one size for everything up to
+-- 14 (hierarchy by colour, not size); bigger figures keep theirs.
+function W.Size(size, num)
   size = math.max(size or 12, W.MIN_SIZE)
+  if W.skin.size then return size <= 14 and W.skin.size or size end
   -- Arial Narrow runs small next to the game font: one point up keeps numbers level with words
   if num then size = size + 1 end
-  local font = W.Font(size, num, flags)
+  return size
+end
+
+function W.Text(parent, size, color, num, flags, bold)
+  local fs = parent:CreateFontString(nil, "OVERLAY")
+  size = W.Size(size, num)
+  local font = W.Font(size, num, flags, bold)
   if font then
     fs:SetFontObject(font)
   else
-    fs:SetFont(num and W.NUMFONT or W.FONT, size, flags or "")
-    fs:SetShadowOffset(1, -1)
-    fs:SetShadowColor(0, 0, 0, 1)
+    fs:SetFont(bold and W.BOLDFONT or num and W.NUMFONT or W.FONT, size, flags or "")
+    shade(fs)
   end
   color = color or C.text
   fs:SetTextColor(color[1], color[2], color[3])
@@ -176,7 +223,8 @@ function W.Button(parent, label, width, height, style)
   b:SetSize(width or 80, height or 26)
   b:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
   b.style = style or "ghost"
-  b.label = W.Text(b, 12, C.soft)
+  -- the terminal's buttons are bold, like the site's
+  b.label = W.Text(b, 12, C.soft, nil, nil, W.terminal)
   b.label:SetPoint("CENTER")
   b.label:SetJustifyH("CENTER")
   b.label:SetText(label or "")
@@ -192,6 +240,27 @@ function W.Button(parent, label, width, height, style)
   function b:Refresh()
     local s, hover, on = self.style, self:IsMouseOver(), self.selected
     local bg, bd, tx, ba = C.panel, C.border, C.soft, 0 -- luacheck: ignore 311 (fallback if a style misses one)
+    if W.terminal then
+      -- goonberg.io's buttons: square fills, no edges; inverse amber for the one that's on
+      local off = not self:IsEnabled()
+      if s == "gold" or s == "go" then
+        local fill, ink = C.gold, C.onAccent
+        if s == "go" then fill, ink = C.go, C.goText end
+        bg, tx, ba = fill, ink, hover and 0.85 or 1
+      elseif on then
+        bg, tx, ba = C.gold, C.onAccent, 1
+      elseif s == "seg" then
+        bg, tx, ba = C.text, C.gold, hover and 0.08 or 0
+      else -- ghost and pill: dark grey, white text that turns amber under the mouse
+        bg, tx, ba = C.raised, hover and C.gold or C.text, 1
+      end
+      if off then bg, tx, ba = C.raised, C.muted, 1 end
+      self:SetBackdropColor(bg[1], bg[2], bg[3], ba)
+      self:SetBackdropBorderColor(0, 0, 0, 0)
+      self.label:SetTextColor(tx[1], tx[2], tx[3])
+      return
+    end
+    if s == "go" then s = "gold" end
     if s == "gold" then
       bg, bd, tx, ba = C.gold, C.gold, { 0.08, 0.07, 0.04 }, hover and 0.85 or 1
       if not self:IsEnabled() then bg, bd, tx, ba = C.raised, C.border, C.muted, 1 end
@@ -286,7 +355,41 @@ local NAV_W, NAV_H, NAV_PAD = 132, 24, 7
 local NAV_ATLAS = "auctionhouse-nav-button"
 W.NAV_WIDTH = NAV_W + NAV_PAD * 2
 
-local function navButton(parent, label)
+-- The terminal's sidebar button: an amber key cap with its number, then the label in
+-- amber; the current one on dark grey with white text, like the site's function keys.
+local function keyButton(parent, label, n)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetSize(NAV_W, NAV_H)
+  local bg = W.Tex(b, C.raised, 1, "BACKGROUND")
+  bg:SetAllPoints()
+  bg:Hide()
+  local hl = W.Tex(b, C.text, 0.06, "BORDER")
+  hl:SetAllPoints()
+  hl:Hide()
+  local cap = W.Tex(b, C.gold, 1, "ARTWORK")
+  cap:SetSize(16, 16)
+  cap:SetPoint("LEFT", 6, 0)
+  local num = W.Text(b, 11, C.onAccent, nil, nil, true)
+  num:SetPoint("CENTER", cap, "CENTER", 0, 0)
+  num:SetText(tostring(n % 10))
+  local text = W.Text(b, W.SIZE.label, C.gold)
+  text:SetPoint("LEFT", cap, "RIGHT", 7, 0)
+  text:SetPoint("RIGHT", -6, 0)
+  text:SetText(label)
+  b:SetScript("OnEnter", function(self) if not self.selected then hl:Show() end end)
+  b:SetScript("OnLeave", function() hl:Hide() end)
+  function b:SetSelected(on)
+    self.selected = on
+    bg:SetShown(on)
+    if on then hl:Hide() end
+    local c = on and C.text or C.gold
+    text:SetTextColor(c[1], c[2], c[3])
+  end
+  return b
+end
+
+local function navButton(parent, label, n)
+  if W.terminal then return keyButton(parent, label, n) end
   local b = CreateFrame("Button", nil, parent)
   b.native = true
   b:SetSize(NAV_W, NAV_H)
@@ -340,14 +443,21 @@ function W.Sidebar(parent, groups, onPick)
     bg:SetPoint("TOPLEFT", 3, -3)
     bg:SetPoint("BOTTOMRIGHT", -3, 3)
   end
-  local y = -10
+  if W.flat then
+    -- no inset art: the sidebar is a column of the window, ruled off from the body
+    local rule = W.Tex(g, C.border, 1, "BORDER")
+    rule:SetPoint("TOPRIGHT"); rule:SetPoint("BOTTOMRIGHT"); rule:SetWidth(1)
+  end
+  local y, n = -10, 0
   for _, group in ipairs(groups) do
     local head = W.Heading(g, group[1])
+    if W.terminal then head:SetTextColor(C.muted[1], C.muted[2], C.muted[3]) end -- the keys are the amber
     head:SetPoint("TOPLEFT", NAV_PAD + 2, y)
     y = y - 19
     for _, entry in ipairs(group[2]) do
       local key = entry[1]
-      local b = navButton(g, entry[2])
+      n = n + 1
+      local b = navButton(g, entry[2], n)
       b:SetPoint("TOPLEFT", NAV_PAD, y)
       y = y - NAV_H - 2
       b:SetScript("OnClick", function(self)
@@ -377,7 +487,7 @@ function W.Choice(parent, values, style, onPick, height)
   local g = CreateFrame("Frame", nil, parent, "BackdropTemplate")
   g.buttons = {}
   local x = 0
-  local inset = (style == "seg" and not native) and 3 or 0
+  local inset = (style == "seg" and not native and not W.terminal) and 3 or 0
   local gap
   if native then
     gap = (style == "seg") and 2 or 4
@@ -448,6 +558,21 @@ function W.Toggle(parent, label, onToggle)
   return b
 end
 
+-- The arrow on a flat dropdown: the game's little arrow, or a chevron in the terminal
+function W.DropArrow(dd)
+  if W.terminal then
+    local ch = W.Chevron(dd)
+    ch:SetPoint("RIGHT", -8, 0)
+    ch:SetDown(true)
+    return ch
+  end
+  local arrow = dd:CreateTexture(nil, "OVERLAY")
+  arrow:SetTexture("Interface\\Buttons\\Arrow-Down-Up")
+  arrow:SetSize(12, 12)
+  arrow:SetPoint("RIGHT", -6, -2)
+  return arrow
+end
+
 -- A dropdown for picking one of several options (a filter, a time frame). It stays the
 -- same width whatever is picked, so a row of them can't run off its panel the way a row
 -- of buttons can. The game's own dropdown when the client has it; else a button that
@@ -487,16 +612,14 @@ function W.Dropdown(parent, entries, onPick, width, label, emptyText)
     if dd.SetDefaultText then dd:SetDefaultText(g.emptyText) end
   else
     dd = W.Button(g, "", width, 26, "pill")
-    local arrow = dd:CreateTexture(nil, "OVERLAY")
-    arrow:SetTexture("Interface\\Buttons\\Arrow-Down-Up")
-    arrow:SetSize(12, 12)
-    arrow:SetPoint("RIGHT", -6, -2)
+    W.DropArrow(dd)
     -- the list of options, opened under the button
     local list = CreateFrame("Frame", nil, dd, "BackdropTemplate")
     list:SetFrameStrata("DIALOG")
     list:SetPoint("TOPLEFT", dd, "BOTTOMLEFT", 0, -2)
     list:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-    list:SetBackdropColor(0.05, 0.05, 0.05, 0.97)
+    local lb = W.terminal and C.sunken or { 0.05, 0.05, 0.05, 0.97 }
+    list:SetBackdropColor(lb[1], lb[2], lb[3], lb[4] or 1)
     list:SetBackdropBorderColor(C.border[1], C.border[2], C.border[3], 1)
     list.rows = {}
     list:Hide()
@@ -589,20 +712,18 @@ function W.CheckDropdown(parent, entries, isOn, toggle, width, label, textFn)
     end, unpack(args))
   else
     dd = W.Button(g, "", width, 26, "pill")
-    local arrow = dd:CreateTexture(nil, "OVERLAY")
-    arrow:SetTexture("Interface\\Buttons\\Arrow-Down-Up")
-    arrow:SetSize(12, 12)
-    arrow:SetPoint("RIGHT", -6, -2)
+    W.DropArrow(dd)
     local list = CreateFrame("Frame", nil, dd, "BackdropTemplate")
     list:SetFrameStrata("DIALOG")
     list:SetPoint("TOPLEFT", dd, "BOTTOMLEFT", 0, -2)
     list:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-    list:SetBackdropColor(0.05, 0.05, 0.05, 0.97)
+    local lb = W.terminal and C.sunken or { 0.05, 0.05, 0.05, 0.97 }
+    list:SetBackdropColor(lb[1], lb[2], lb[3], lb[4] or 1)
     list:SetBackdropBorderColor(C.border[1], C.border[2], C.border[3], 1)
     list:SetSize(width, #entries * 22 + 4)
     list:Hide()
     local rows = {}
-    local function rowText(e) return (isOn(e) and "|cffffd100[x]|r " or "[  ] ") .. e end
+    local function rowText(e) return (isOn(e) and ("|c" .. FI.hex.gold .. "[x]|r ") or "[  ] ") .. e end
     for i, e in ipairs(entries) do
       local r = W.Button(list, rowText(e), width - 4, 22, "ghost")
       r:SetPoint("TOPLEFT", 2, -2 - (i - 1) * 22)
@@ -666,15 +787,17 @@ function W.EditBox(parent, width, placeholder, plain)
   local e = CreateFrame("EditBox", nil, parent, "BackdropTemplate")
   e:SetSize(width, 26)
   e:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-  e:SetBackdropColor(C.bg[1], C.bg[2], C.bg[3], 1)
-  e:SetBackdropBorderColor(C.border[1], C.border[2], C.border[3], 1)
-  e:SetFont(W.FONT, 12, "")
+  -- (the terminal's field: the command line's sunken black, a grey edge, amber when typing)
+  local fill, edge = W.terminal and C.sunken or C.bg, W.terminal and C.control or C.border
+  e:SetBackdropColor(fill[1], fill[2], fill[3], 1)
+  e:SetBackdropBorderColor(edge[1], edge[2], edge[3], 1)
+  e:SetFont(W.FONT, W.Size(12), "")
   e:SetTextColor(C.text[1], C.text[2], C.text[3])
   e:SetTextInsets(8, 8, 0, 0)
   e:SetAutoFocus(false)
   e:SetScript("OnEscapePressed", e.ClearFocus)
   e:SetScript("OnEditFocusGained", function(self) self:SetBackdropBorderColor(C.gold[1], C.gold[2], C.gold[3], 1) end)
-  e:SetScript("OnEditFocusLost", function(self) self:SetBackdropBorderColor(C.border[1], C.border[2], C.border[3], 1) end)
+  e:SetScript("OnEditFocusLost", function(self) self:SetBackdropBorderColor(edge[1], edge[2], edge[3], 1) end)
   if placeholder then
     e.ph = W.Text(e, 12, C.muted)
     e.ph:SetPoint("LEFT", 8, 0)
@@ -687,6 +810,33 @@ end
 -- A heading, in the game's gold (Title Case, like the game's own column headers)
 function W.Heading(parent, text)
   local fs = W.Text(parent, W.SIZE.label, C.gold)
+  fs:SetText(text)
+  return fs
+end
+
+-- The heading of a whole panel (Watchlist, Market Depth...). Place it like a heading.
+-- In the terminal it's the site's title band: white bold text on a blue band across the
+-- panel, numbered 1), 2)... per tab like a terminal menu. The band follows the text up
+-- and down and spans the panel side to side.
+function W.PanelTitle(panel, text)
+  if not W.terminal then return W.Heading(panel, text) end
+  local fs = W.Text(panel, W.SIZE.label, C.bandText, nil, nil, true)
+  local band = W.Tex(panel, C.band, 1, "ARTWORK")
+  band:SetPoint("TOP", fs, "TOP", 0, 5)
+  band:SetPoint("BOTTOM", fs, "BOTTOM", 0, -5)
+  band:SetPoint("LEFT", panel, "LEFT", 1, 0)
+  band:SetPoint("RIGHT", panel, "RIGHT", -1, 0)
+  fs.band = band
+  -- its number: the next one in the tab it's on (the tabs sit on the window's body)
+  local body, root = FI.UI and FI.UI.body, panel
+  while root and root:GetParent() and root:GetParent() ~= body do root = root:GetParent() end
+  local prefix = ""
+  if root and body and root:GetParent() == body then
+    root.panelCount = (root.panelCount or 0) + 1
+    prefix = ("|c%s%d)|r "):format(FI.hex.gold, root.panelCount)
+  end
+  local set = fs.SetText
+  function fs:SetText(t) set(self, prefix .. (t or "")) end
   fs:SetText(text)
   return fs
 end
@@ -737,7 +887,7 @@ end
 local SELECT_ATLAS = "auctionhouse-ui-row-select"
 local SELECT_FILE = "Interface\\QuestFrame\\UI-QuestLogTitleHighlight"
 function W.RowSelect(r)
-  if not W.Native() then return W.RowBg(r) end
+  if not W.Native() then return W.RowBg(r, C.select) end
   local t = r:CreateTexture(nil, "BACKGROUND", nil, 6)
   t:SetAllPoints()
   if hasAtlas(SELECT_ATLAS) then
@@ -783,6 +933,8 @@ function W.RowHover(r)
   if hasAtlas(HOVER_ATLAS) then
     hl:SetAtlas(HOVER_ATLAS)
     hl:SetBlendMode("ADD")
+  elseif W.terminal then
+    hl:SetColorTexture(1, 1, 1, 0.05) -- the site's row tint
   else
     hl:SetColorTexture(0.32, 0.28, 0.20, 0.55)
   end
@@ -859,10 +1011,15 @@ function W.List(parent, rowCount, rowHeight, makeRow, update)
     local r = makeRow(l, i)
     r:SetHeight(rowHeight)
     -- a stripe on every other row, under the row's own hover/selection, so the eye
-    -- stays on one row across a wide table
+    -- stays on one row across a wide table (the terminal rules each row off instead)
     r.zebra = r:CreateTexture(nil, "BACKGROUND", nil, -8)
-    r.zebra:SetAllPoints()
-    r.zebra:SetColorTexture(1, 0.95, 0.85, 0.05)
+    if W.terminal then
+      r.zebra:SetPoint("TOPLEFT"); r.zebra:SetPoint("TOPRIGHT"); r.zebra:SetHeight(1)
+      r.zebra:SetColorTexture(1, 1, 1, 0.07)
+    else
+      r.zebra:SetAllPoints()
+      r.zebra:SetColorTexture(1, 0.95, 0.85, 0.05)
+    end
     W.RowHover(r)
     r:SetPoint("TOPLEFT", l, "TOPLEFT", 0, -(i - 1) * rowHeight)
     r:SetPoint("RIGHT", l, "RIGHT")
@@ -883,7 +1040,7 @@ function W.List(parent, rowCount, rowHeight, makeRow, update)
       local idx = self.offset + i
       if i <= self.visible and idx <= self.count then
         r:Show()
-        r.zebra:SetShown(idx % 2 == 0)
+        r.zebra:SetShown(W.terminal or idx % 2 == 0)
         W.RefillRow(r, update, idx)
       else
         r:Hide()
@@ -1057,6 +1214,27 @@ function W.Expander(parent)
   return t
 end
 
+-- Shows whether a column header is the sorted one: gold with its arrow, or in the
+-- terminal the site's inverse amber (black on an amber block, the arrow inside it).
+-- b: a header button with .text and maybe .arrow (a W.Chevron); down: highest first
+function W.MarkSort(b, on, down)
+  local c = on and C.gold or C.head
+  if W.terminal and on then c = C.onAccent end
+  b.text:SetTextColor(c[1], c[2], c[3])
+  if not b.arrow then return end
+  b.arrow:SetShown(on)
+  if on then b.arrow:SetDown(down) end
+  if not W.terminal then return end
+  if not b.block then
+    b.block = W.Tex(b, C.gold, 1, "BACKGROUND")
+    b.block:SetPoint("TOPLEFT", b.text, "TOPLEFT", -4, 3)
+    b.block:SetPoint("BOTTOMRIGHT", b.arrow, "BOTTOMRIGHT", 4, -4)
+  end
+  b.block:SetShown(on)
+  local ink = on and C.onAccent or C.gold
+  for _, l in ipairs({ b.arrow.a, b.arrow.b }) do l:SetColorTexture(ink[1], ink[2], ink[3], 1) end
+end
+
 -- cols: { key, label, x = offset from the left edge | r = offset from the right edge
 --         | at = offset from the right edge for a left-aligned column, dir = 1 (A-Z) or
 --         -1 (highest first, the default), nosort = true }
@@ -1093,7 +1271,8 @@ function W.SortHeaders(head, cols, state, onChange)
         onChange()
       end)
       b:SetScript("OnEnter", function(self)
-        self.text:SetTextColor(C.text[1], C.text[2], C.text[3])
+        -- the sorted header keeps its black-on-amber in the terminal
+        if not (W.terminal and state.sort == col.key) then self.text:SetTextColor(C.text[1], C.text[2], C.text[3]) end
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:AddLine(state.sort == col.key and "Click to reverse the order" or ("Click to sort by " .. col.label:lower()), C.soft[1], C.soft[2], C.soft[3])
         GameTooltip:Show()
@@ -1105,11 +1284,8 @@ function W.SortHeaders(head, cols, state, onChange)
   function hs:Update()
     for key, b in pairs(self.buttons) do
       local on = key == state.sort
-      local c = on and C.gold or C.soft
-      b.text:SetTextColor(c[1], c[2], c[3])
+      W.MarkSort(b, on, (state.dir or -1) < 0)
       if b.arrow then
-        b.arrow:SetShown(on)
-        if on then b.arrow:SetDown((state.dir or -1) < 0) end
         if not b.left then
           -- right-aligned: make room for the arrow so it sits beside its own column
           b.text:ClearAllPoints()
@@ -1197,6 +1373,7 @@ end
 
 -- A soft shadow around a frame (two dark layers just outside its edges)
 function W.Shadow(f)
+  if W.terminal then return end -- square, no glow
   for i, a in ipairs({ 0.35, 0.18 }) do
     local sh = CreateFrame("Frame", nil, f, "BackdropTemplate")
     sh:SetPoint("TOPLEFT", -3 * i, 3 * i)

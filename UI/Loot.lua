@@ -28,7 +28,7 @@ local DUNGEON_COLS = {
 }
 -- money columns (each lines its amounts up across the rows)
 local MONEY = { value = W.MoneyColumn(), perKill = W.MoneyColumn(), perClear = W.MoneyColumn() }
-local TAG = { twink = "|cffffd100Twink %d|r", rare = "|cff66adffRare drop|r" }
+local TAG = { twink = "Twink %d", rare = "|cff66adffRare drop|r" }
 
 local function setColor(fs, c) fs:SetTextColor(c[1], c[2], c[3]) end
 
@@ -218,7 +218,7 @@ local function updateItemRow(r, row)
   showItemCells(r, true)
   r.icon:SetTexture(FI:ItemIcon(row.id))
   local tags = {}
-  if row.twink then tags[#tags + 1] = TAG.twink:format(row.bracket) end
+  if row.twink then tags[#tags + 1] = "|c" .. FI.hex.gold .. TAG.twink:format(row.bracket) .. "|r" end
   if row.rare then tags[#tags + 1] = TAG.rare end
   r.name:SetText(row.name .. (#tags > 0 and ("   " .. table.concat(tags, "  ")) or ""))
   r.name:SetTextColor(FI:ItemQualityColor(row.id))

@@ -157,7 +157,7 @@ local NOT_FOUND = sysPattern(_G.ERR_CHAT_PLAYER_NOT_FOUND_S or "No player named 
 local ONLINE = sysPattern(_G.ERR_FRIEND_ONLINE_S or "%s has come online.")
 local function strip(name) return baseName((name or ""):gsub("|H.-|h%[?(.-)%]?|h", "%1")) end
 FI:On("CHAT_MSG_SYSTEM", function(_, msg)
-  if type(msg) ~= "string" then return end
+  if not FI.Readable(msg) then return end -- (a battleground's secret lines: see FI.Readable)
   local who = OFFLINE and msg:match(OFFLINE)
   if not who and NOT_FOUND then who = msg:match(NOT_FOUND) end
   if who then
@@ -180,20 +180,28 @@ FI:On("CHAT_MSG_SYSTEM", function(_, msg)
 end)
 -- Hide "No player named ..." when it's about our own addon whispers (a few seconds
 -- after we sent them one); for your own typed whispers it still shows.
-if ChatFrame_AddMessageEventFilter then
-  ChatFrame_AddMessageEventFilter("CHAT_MSG_SYSTEM", function(_, _, msg)
-    if type(msg) ~= "string" then return false end
-    local who = NOT_FOUND and msg:match(NOT_FOUND)
-    who = who and strip(who)
-    if who and whispered[who] and GetTime() - whispered[who] < 10 then return true end
-    -- other wordings: a system line naming someone we're whispering, while they're gone
-    local plain = msg:gsub("|H.-|h%[?(.-)%]?|h", "%1")
-    if not (ONLINE and msg:match(ONLINE)) and not (OFFLINE and msg:match(OFFLINE)) then
-      for name, at in pairs(whispered) do
-        if gone[name] and GetTime() - at < 10 and plain:find(name, 1, true) then return true end
-      end
+local function ownWhisperNotice(msg)
+  local who = NOT_FOUND and msg:match(NOT_FOUND)
+  who = who and strip(who)
+  if who and whispered[who] and GetTime() - whispered[who] < 10 then return true end
+  -- other wordings: a system line naming someone we're whispering, while they're gone
+  local plain = msg:gsub("|H.-|h%[?(.-)%]?|h", "%1")
+  if not (ONLINE and msg:match(ONLINE)) and not (OFFLINE and msg:match(OFFLINE)) then
+    for name, at in pairs(whispered) do
+      if gone[name] and GetTime() - at < 10 and plain:find(name, 1, true) then return true end
     end
-    return false
+  end
+  return false
+end
+if ChatFrame_AddMessageEventFilter then
+  -- A chat filter runs inside the game's own chat code, unprotected: an error here
+  -- would lose the line and pop an error for every system line (a battleground's
+  -- start prints dozens). Lines we can't read pass untouched, and so does any line
+  -- our check fails on.
+  ChatFrame_AddMessageEventFilter("CHAT_MSG_SYSTEM", function(_, _, msg)
+    if not FI.Readable(msg) then return false end
+    local ok, hide = pcall(ownWhisperNotice, msg)
+    return ok and hide == true
   end)
 end
 
