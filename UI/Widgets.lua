@@ -1009,6 +1009,7 @@ function W.List(parent, rowCount, rowHeight, makeRow, update)
   l.rows, l.offset, l.count, l.visible = {}, 0, 0, rowCount
   for i = 1, rowCount do
     local r = makeRow(l, i)
+    r:Hide() -- the first data build can finish after the window opens
     r:SetHeight(rowHeight)
     -- a stripe on every other row, under the row's own hover/selection, so the eye
     -- stays on one row across a wide table (the terminal rules each row off instead)
@@ -1039,9 +1040,9 @@ function W.List(parent, rowCount, rowHeight, makeRow, update)
     for i, r in ipairs(self.rows) do
       local idx = self.offset + i
       if i <= self.visible and idx <= self.count then
-        r:Show()
         r.zebra:SetShown(W.terminal or idx % 2 == 0)
         W.RefillRow(r, update, idx)
+        r:Show()
       else
         r:Hide()
       end
