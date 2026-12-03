@@ -97,11 +97,12 @@ function L:Read(id)
   local ca = CA()
   if not (ca and ca.GetNumCommoditySearchResults and ca.GetCommoditySearchResultInfo) then return nil end
   local ok, n = pcall(ca.GetNumCommoditySearchResults, id)
-  if not ok or not n or n == 0 then return nil end
+  if not ok or not n then return nil end
   local rows = {}
   for i = 1, n do
     local ok2, info = pcall(ca.GetCommoditySearchResultInfo, id, i)
-    if ok2 and info and info.unitPrice then rows[#rows + 1] = info end
+    if not ok2 or not info or not info.unitPrice then return nil end
+    rows[#rows + 1] = info
   end
   local levels, listed = L.Group(rows)
   return levels, listed
@@ -116,7 +117,7 @@ local function searchReady()
   return true
 end
 
--- Ask the AH for this item's listings (they arrive as COMMODITY_SEARCH_RESULTS_UPDATED).
+-- Ask the AH for this item's listings (the game sends updated or added results).
 -- auto: only if they haven't been asked for in the last AUTO_EVERY seconds.
 function L:Load(id, auto)
   local ca = CA()
@@ -124,28 +125,40 @@ function L:Load(id, auto)
   local now = GetTime()
   if auto and self.asked[id] and now - self.asked[id] < self.AUTO_EVERY then return false end
   if not searchReady() then return false end
+  local key
+  if ca.MakeItemKey then
+    local ok, result = pcall(ca.MakeItemKey, id)
+    if ok then key = result end
+  end
+  -- Another search can evict the game's results while we still have a ladder.
+  local cached = self:Live(id, now) ~= nil
+  if ca.HasSearchResults and key then
+    local ok, has = pcall(ca.HasSearchResults, key)
+    cached = ok and has
+  end
   local sent = false
-  if self.live[id] and ca.RefreshCommoditySearchResults then
+  if cached and ca.RefreshCommoditySearchResults then
     sent = pcall(ca.RefreshCommoditySearchResults, id)
   end
-  if not sent and ca.SendSearchQuery and ca.MakeItemKey then
-    local ok, key = pcall(ca.MakeItemKey, id)
-    sent = ok and key ~= nil and pcall(ca.SendSearchQuery, key, {}, false) or false
+  if not sent and key and ca.SendSearchQuery then
+    sent = pcall(ca.SendSearchQuery, key, {}, false)
   end
   if sent then self.asked[id] = now end
   return sent
 end
 
-FI:On("COMMODITY_SEARCH_RESULTS_UPDATED", function(_, id)
-  if not id then return end
+local function readResults(_, id)
+  if not id or not FI.ahOpen then return end
   local levels, listed = L:Read(id)
   if levels then
     L.live[id] = { t = GetTime(), levels = levels, listed = listed }
   else
-    L.live[id] = { t = GetTime(), levels = {}, listed = 0 }
+    L.live[id] = nil
   end
   FI:Fire("FI_LADDER", id)
-end)
+end
+FI:On("COMMODITY_SEARCH_RESULTS_UPDATED", readResults)
+FI:On("COMMODITY_SEARCH_RESULTS_ADDED", readResults)
 
 -- ---------------------------------------------------------------------------
 -- Buying: click a level (L:Buy), the game quotes, click Buy (L:Confirm)
