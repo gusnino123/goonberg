@@ -48,7 +48,8 @@ local KEEP_MAIL = 3 * 86400 -- forget mail we expected this long ago
 ---@field soldAt integer?
 ---@field due integer     when the mail arrives (at the latest, when approx)
 ---@field approx boolean? sold while we weren't watching: due is the latest it can be
----@field expired boolean? an auction that ran out: the item comes back
+---@field expired boolean? item return mail (expired or cancelled)
+---@field canceled boolean? the item is on its way back after cancellation
 ---@field guess boolean?  from a sale notice: the whole stack is assumed until the list says
 ---@field m string?
 
@@ -158,12 +159,69 @@ end
 
 local function key(e) return (e.id or e.n) .. ":" .. (e.q or 0) .. ":" .. (e.buy or 0) end
 
+-- A cancellation can reach us on either side of the next owner-list update.
+local requested, canceledIDs = {}, {}
+local legacyRequests = {}
+
+local function recordCancel(e)
+  local m = A:AddIncoming(e, nil, true)
+  m.canceled = true
+  FI.Ledger:RecordLostDeposit(e)
+end
+
+-- The legacy API cancels by row index and its owner list has no auction IDs.
+-- Keep the requested row's signature until a complete read confirms it left.
+if hooksecurefunc and _G.CancelAuction and GetAuctionItemInfo then
+  hooksecurefunc("CancelAuction", function(index)
+    local name, _, q, _, _, _, _, _, _, buy, _, _, _, _, _, sold, id = GetAuctionItemInfo("owner", index)
+    if id and name and sold ~= 1 then
+      local k = key({ id = id, q = q, buy = buy })
+      local request = legacyRequests[k]
+      local now = time()
+      if not request or request.untilTime < now then request = { count = 0 }; legacyRequests[k] = request end
+      request.count, request.untilTime = request.count + 1, now + 10
+    end
+  end)
+end
+
+if hooksecurefunc and C_AuctionHouse and C_AuctionHouse.CancelAuction then
+  hooksecurefunc(C_AuctionHouse, "CancelAuction", function(aid)
+    local list = A:Data().lists[FI.ahMarket or "home"] or {}
+    for _, e in ipairs(list) do
+      if e.aid == aid and not e.sold then requested[aid] = e; return end
+    end
+    -- Some clients offer the modern cancel button alongside the legacy owner
+    -- list. Identify its unnumbered stack while the server still lists the ID.
+    if not (GetAuctionItemInfo and C_AuctionHouse.GetOwnedAuctions) then return end
+    local ok, owned = pcall(C_AuctionHouse.GetOwnedAuctions)
+    if not ok or type(owned) ~= "table" then return end
+    for _, row in ipairs(owned) do
+      if row.auctionID == aid and row.status ~= 1 and row.itemKey then
+        local q, buy = row.quantity or 1, row.buyoutAmount or 0
+        for _, e in ipairs(list) do
+          if not e.aid and not e.sold and e.id == row.itemKey.itemID and e.q == q and (e.buy == buy or e.buy == buy * q) then
+            e.aid = aid
+            requested[aid] = e
+            return
+          end
+        end
+      end
+    end
+  end)
+end
+
 -- A fresh read of one auction house's auctions replaces our copy. What we already
 -- knew about each (when it ends, when it sold) carries over. `fresh`: we read this
 -- auction house moments ago during this visit, so anything new was just posted.
 function A:Update(market, list, fresh)
   local d = self:Data()
   local now = time()
+  -- Ignore a stale copy of a confirmed cancellation. Sold parts of a commodity
+  -- stack can share its ID and still have their own money mail.
+  for i = #list, 1, -1 do
+    local e = list[i]
+    if canceledIDs[e.aid] and not e.sold then table.remove(list, i) end
+  end
   local old = d.lists[market] or {}
   -- each auction read, and what we knew of it before. The modern list numbers every
   -- auction, but a number isn't one line: a stack of commodities that sells in parts
@@ -237,7 +295,7 @@ function A:Update(market, list, fresh)
         for i, p in ipairs(same) do
           if not (e.aid and p.aid and e.aid ~= p.aid) and p.id == e.id and p.n == e.n and (p.q or 0) > (e.q or 0) and (p.buy or 0) > 0
             and math.abs(unitPrice(p) - unitPrice(e)) < 0.5 then
-            prevOf[e] = { expLo = p.expLo, expHi = p.expHi, posted = p.posted }
+            prevOf[e] = { expLo = p.expLo, expHi = p.expHi, posted = p.posted, dep = p.dep }
             table.remove(same, i)
             break
           end
@@ -249,6 +307,7 @@ function A:Update(market, list, fresh)
   for _, e in ipairs(list) do
     local prev = prevOf[e]
     if prev then
+      e.aid = e.aid or prev.aid
       e.expLo, e.expHi, e.posted, e.soldAt, e.dep, e.due = prev.expLo, prev.expHi, prev.posted, prev.soldAt, prev.dep, prev.due
     else
       if fresh and e.tl and POSTED_FOR[e.tl] then
@@ -277,6 +336,18 @@ function A:Update(market, list, fresh)
       if e.sold and prev.guessSold then self:Confirm(e, market, true) else e.guessSold = prev.guessSold end
       e.sold = true
     end
+    if e.aid and requested[e.aid] and not e.sold then requested[e.aid] = e end
+  end
+  for k, request in pairs(legacyRequests) do
+    local count = now <= request.untilTime and request.count or 0
+    for _, e in ipairs(pool[k] or {}) do
+      if count > 0 and not e.sold and not e.aid then
+        recordCancel(e)
+        count = count - 1
+      end
+    end
+    request.count = count
+    if count == 0 then legacyRequests[k] = nil end
   end
   d.lists[market] = list
   d.seen[market] = now
@@ -528,6 +599,7 @@ FI:On("FI_AH_OPEN", function()
   C_Timer.After(2, function() A:Query() end)
 end)
 FI:On("FI_AH_CLOSED", function()
+  legacyRequests, requested, canceledIDs = {}, {}, {}
   tries, retry = 0, nil
   A.readThisVisit = false
   A:FlushAwaiting(true) -- the list can't be read any more: say the held lines now
@@ -539,19 +611,53 @@ end
 -- Cancelled: off the copy at once. Asking for the list again is only the fallback, as the
 -- AH drops whatever else is asked in the same moment (see AddPosted).
 function A:OnCanceled(aid)
-  local removed = false
+  if aid and canceledIDs[aid] then return end
+  local removed
   for _, list in pairs(self:Data().lists) do
     for i = #list, 1, -1 do
       if aid and list[i].aid == aid and not list[i].sold then
-        table.remove(list, i)
-        removed = true
+        removed = table.remove(list, i)
       end
     end
   end
-  if removed then FI:Fire("FI_AUCTIONS_CHANGED")
+  removed = removed or requested[aid]
+  if removed then
+    canceledIDs[aid], requested[aid] = true, nil
+    recordCancel(removed)
+    FI:Fire("FI_AUCTIONS_CHANGED")
   else FI:Debounce("ownedAfterCancel", 1, function() A:Query() end) end
 end
 FI:On("AUCTION_CANCELED", function(_, aid) A:OnCanceled(aid) end)
+
+-- Hand the stack over to the mailbox snapshot once its attachment is visible.
+-- A repeat read of the same mail cannot acknowledge another identical stack.
+FI:On("MAIL_INBOX_UPDATE", function()
+  for _, m in ipairs(A:Data().incoming) do
+    if m.canceled then
+      -- Auto-loot can take the attachment before the debounced invoice read.
+      FI.Ledger:SnapshotMail(false)
+      break
+    end
+  end
+end)
+function A:ReceiveCanceled(returns, previous)
+  local arrived = {}
+  for k, count in pairs(returns) do arrived[k] = count - (previous[k] or 0) end
+  local incoming = self:Data().incoming
+  local changed = false
+  for i = #incoming, 1, -1 do
+    local m = incoming[i]
+    if m.canceled then
+      local k = m.n .. "|" .. (m.q or 1)
+      if (arrived[k] or 0) > 0 then
+        table.remove(incoming, i)
+        arrived[k] = arrived[k] - 1
+        changed = true
+      end
+    end
+  end
+  if changed then FI:Fire("FI_AUCTIONS_CHANGED") end
+end
 
 -- ---------------------------------------------------------------------------
 -- Sales and the mail they turn into
@@ -877,7 +983,7 @@ FI:On("MAIL_SHOW", function()
   local d = A:Data()
   local now, changed = time(), false
   for i = #d.incoming, 1, -1 do
-    if d.incoming[i].due <= now then table.remove(d.incoming, i); changed = true end
+    if not d.incoming[i].canceled and d.incoming[i].due <= now then table.remove(d.incoming, i); changed = true end
   end
   -- sold auctions whose money has arrived are done (the AH drops them then too).
   -- Not before: the AH still lists them, and the next read would count them again.
@@ -893,7 +999,8 @@ FI:On("PLAYER_LOGIN", function()
   local d = A:Data()
   local now = time()
   for i = #d.incoming, 1, -1 do
-    if now - d.incoming[i].due > KEEP_MAIL then table.remove(d.incoming, i) end
+    local keep = d.incoming[i].canceled and 30 * 86400 or KEEP_MAIL
+    if now - d.incoming[i].due > keep then table.remove(d.incoming, i) end
   end
   -- auctions long past their end that never came back to us (sold or expired offline)
   for _, list in pairs(d.lists) do

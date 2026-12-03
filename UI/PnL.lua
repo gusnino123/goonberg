@@ -211,7 +211,7 @@ end
 -- what a trade's type says in the list (a plain label: the amount carries the color)
 local KINDS = {
   flip = "Flip", farmed = "Farmed", part = "Flip+", crafted = "Crafted", buy = "Bought", deal = "Deal",
-  made = "Made", used = "Used", de = "DE'd", vendor = "Vendor", gone = "Gone",
+  made = "Made", used = "Used", de = "DE'd", vendor = "Vendor", gone = "Gone", deposit = "Deposit",
 }
 P.amountColumn = W.MoneyColumn()
 
@@ -284,6 +284,7 @@ local function buildSide(tab)
       { "Crafted", "a sale of what you crafted" }, { "Farmed", "a sale of what you didn't buy" },
       { "Vendor", "sold to a vendor" }, { "Bought", "a buy on the AH" }, { "Deal", "a buy from the Deals tab" },
       { "Made", "a craft" }, { "Used", "used it yourself" }, { "DE'd", "disenchanted" },
+      { "Deposit", "the listing deposit lost when you cancelled an auction" },
     }) do
       GameTooltip:AddDoubleLine(l[1], l[2], 1, 1, 1, soft[1], soft[2], soft[3])
     end
@@ -331,7 +332,7 @@ local function buildSide(tab)
       if cost then r.amt:SetMoney(cost) else r.amt:SetText("") end
       r.amt:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
     else
-      r.amt:SetMoney(sale and (e.g - e.f) or -e.g, true)
+      r.amt:SetMoney(sale and (e.g - e.f) or (kind == "deposit" and -e.f or -e.g), true)
       local ac = sale and C.up or C.down
       r.amt:SetTextColor(ac[1], ac[2], ac[3])
     end
@@ -450,6 +451,8 @@ function P:TradeTooltip(owner, e)
     else
       GameTooltip:AddLine("Not bought on the AH (farmed, looted, or bought by another character): counts as farming.", 0.55, 0.58, 0.64, true)
     end
+  elseif e.k == "deposit" then
+    tip("Lost listing deposit", money(e.f), C.down)
   elseif e.k == "craft" then
     tip("Crafted", ("%d %s"):format(q, e.i))
     for _, m in ipairs(e.r or {}) do
@@ -486,6 +489,7 @@ end
 -- what a trade was: flip (bought on the AH first), part (partly), crafted (made
 -- from your materials), farmed, buy, deal, made (a craft)
 function P:Kind(e)
+  if e.k == "deposit" then return "deposit" end
   if e.k == "craft" then return "made" end
   if e.k == "gone" or (e.k == "de" and self.summary and self.summary.goneCostOf[e]) then return "gone" end
   if e.k == "use" then return "used" end
@@ -546,7 +550,7 @@ function P:Refresh()
   f.value:SetText((s.net >= 0 and "+" or "-") .. FI.Coins(math.abs(s.net)))
   f.value:SetTextColor(col[1], col[2], col[3])
   setBadge(f.badge, s.roi and (FI.Percent(s.roi) .. " ROI"), col)
-  local labels = { "Sold for", "Cost", "AH Cut" }
+  local labels = { "Sold for", "Cost", "AH Fees" }
   local values = { s.income, s.spent, s.fees }
   for i, st in ipairs(f.stats) do st.label:SetText(labels[i]); st.value:SetText(FI.Coins(values[i])) end
   if s.sales > 0 then
@@ -605,7 +609,7 @@ function P:Refresh()
   card.stamp:SetText(date("%B %d, %Y"))
 
   local recent = {}
-  local want = ({ Flips = { flip = true, part = true, crafted = true, made = true, de = true, vendor = true, gone = true }, Farmed = { farmed = true, part = true },
+  local want = ({ Flips = { flip = true, part = true, crafted = true, made = true, de = true, vendor = true, gone = true, deposit = true }, Farmed = { farmed = true, part = true },
     Bought = { buy = true, deal = true }, Used = { used = true } })[self.show]
   for _, e in ipairs(FI.Ledger:Data().entries) do
     local shown = (e.k ~= "use" or (s.usedOf[e] or 0) > 0) and (e.k ~= "de" or s.deCostOf[e] or s.goneCostOf[e])
@@ -616,6 +620,7 @@ function P:Refresh()
   local st = self.tradeSort
   local get = ({
     amount = function(e)
+      if e.k == "deposit" then return -e.f end
       if e.k == "sale" or e.k == "vendor" then return e.g - e.f end
       if P.summary.goneCostOf[e] then return -P.summary.goneCostOf[e] end
       if e.k == "use" then return -(P.summary.usedCostOf[e] or 0) end
@@ -627,7 +632,7 @@ function P:Refresh()
   })[st.sort]
   W.SortRows(recent, st.sort, st.dir, get)
   self.recent = recent
-  P.amountColumn:Fit(recent, function(e) return e.g end)
+  P.amountColumn:Fit(recent, function(e) return e.k == "deposit" and e.f or e.g end)
   -- back to the top only when what's listed changes, not when new mail arrives
   local key = self.period .. "|" .. self.show .. "|" .. st.sort .. st.dir
   if key ~= self.listKey then self.listKey = key; self.list.offset = 0 end

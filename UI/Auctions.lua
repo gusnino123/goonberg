@@ -158,7 +158,9 @@ local function makeMailRow(parent)
     if not m then return end
     local soft = C.soft
     GameTooltip:AddLine(" ")
-    if m.expired then
+    if m.canceled then
+      GameTooltip:AddLine("You cancelled this auction. The stack comes back by mail.", soft[1], soft[2], soft[3], true)
+    elseif m.expired then
       GameTooltip:AddLine("Ran out without selling: the item comes back by mail.", soft[1], soft[2], soft[3], true)
     else
       if m.soldAt then GameTooltip:AddDoubleLine("Sold", date("%H:%M", m.soldAt) .. " (" .. FI.Ago(m.soldAt) .. ")", soft[1], soft[2], soft[3], 1, 1, 1) end
@@ -191,7 +193,9 @@ local function updateMailRow(r, i)
     setColor(r.cells.net, m.net and C.up or C.muted)
   end
   local left = m.due - time()
-  if left <= 0 then
+  if m.canceled then
+    r.cells.due:SetText("awaiting return")
+  elseif left <= 0 then
     r.cells.due:SetText("|cff66c761in your mailbox|r")
   else
     r.cells.due:SetText((m.approx and "by " or "") .. date("%H:%M", m.due) .. "  |cff8b95a3in " .. FI.Duration(left) .. "|r")

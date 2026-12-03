@@ -37,6 +37,12 @@ local function add(d, t, kind, item, qty, gross, fee)
   d.entries[#d.entries + 1] = e
 end
 
+function L:RecordLostDeposit(e)
+  if not e.dep or e.dep <= 0 then return end
+  add(self:Data(), time(), "deposit", e.n, e.q, 0, e.dep)
+  FI:Fire("FI_LEDGER_CHANGED")
+end
+
 -- The Deals tab calls this when you open a deal on the AH, so buying it afterwards
 -- counts as a Deals-tab flip in the P&L.
 function L:MarkDeal(itemName)
@@ -556,19 +562,40 @@ FI:On("MAIL_SHOW", function() L.mailShownAt = time(); L:ReadInbox() end)
 -- What's in the mailbox (attachments, by name), each time it's read.
 -- allowEmpty: an empty mailbox counts (when it's surely loaded, not still loading)
 function L:SnapshotMail(allowEmpty)
-  if not (GetInboxNumItems and GetInboxItem) then return end
+  if not (GetInboxNumItems and GetInboxItem and GetInboxHeaderInfo) then return end
   local shown, total = GetInboxNumItems()
   shown = shown or 0
   if shown == 0 and not allowEmpty then return end
-  local box = {}
+  local box, returns = {}, {}
+  local complete = (total or shown) <= shown
   for i = 1, shown do
+    local _, _, _, subject, _, _, _, attachments = GetInboxHeaderInfo(i)
+    local counted = 0
     for a = 1, (_G.ATTACHMENTS_MAX_RECEIVE or 16) do
       local name, _, _, count = GetInboxItem(i, a)
-      if type(name) == "string" and name ~= "" then box[name] = (box[name] or 0) + (tonumber(count) or 1) end
+      if type(name) == "string" and name ~= "" then
+        counted = counted + 1
+        local q = tonumber(count) or 1
+        box[name] = (box[name] or 0) + q
+        local title = (_G.AUCTION_REMOVED_MAIL_SUBJECT or "Auction cancelled: %s"):format(name)
+        if subject == title or subject == title .. " (" .. q .. ")" then
+          local key = name .. "|" .. q
+          returns[key] = (returns[key] or 0) + 1
+        end
+      end
     end
+    if not subject or (type(attachments) == "number" and counted < attachments) then complete = false end
   end
   -- more mail than the game shows at once: what's past it is unknown
-  self:Data().mailbox = { t = time(), items = box, complete = (total or shown) <= shown }
+  local d = self:Data()
+  local previous = d.mailbox and d.mailbox.returns or {}
+  -- A partial inbox can prove that a return arrived, even when another stack
+  -- is offscreen. Only a complete read can lower the count already observed.
+  if not complete then
+    for key, count in pairs(previous) do returns[key] = math.max(returns[key] or 0, count) end
+  end
+  d.mailbox = { t = time(), items = box, complete = complete, returns = returns }
+  if FI.Auctions then FI.Auctions:ReceiveCanceled(returns, previous) end
 end
 FI:On("MAIL_CLOSED", function()
   -- only when this visit didn't already record it (after closing, the game may no
@@ -614,7 +641,7 @@ local function onHand(who)
   local mail = d.mailbox
   if not bank then return nil, "open your bank once, so Goonberg knows what's in it" end
   if not mail then return nil, "open your mailbox once (and close it), so Goonberg knows what's in it" end
-  if not mail.complete then return nil, "your mailbox has more mail than the game shows at once: empty it a little and open it again" end
+  if not mail.complete then return nil, "your mailbox is only partly loaded: let it finish, or collect some mail and open it again" end
   local have = {}
   local function add(name, n)
     if not name then return false end
@@ -856,6 +883,11 @@ function L:Summary(since, who)
         s.deCostOf[e] = r.cost
         step({ e = e, root = root, kind = "de", q = r.got, cost = r.cost, outs = outs })
       end
+    elseif e.k == "deposit" and e.t >= since then
+      s.fees = s.fees + e.f
+      local per = s.items[e.i] or { net = 0 }
+      s.items[e.i] = per
+      per.net = per.net - e.f
     elseif e.k == "gone" then
       writeOff(e, take(e.i, q), e.i)
     elseif e.k == "use" then
