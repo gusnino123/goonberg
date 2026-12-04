@@ -456,8 +456,13 @@ function T:DrawDepth(it)
     text = live and "Nothing listed right now." or "Nothing listed in the last scan."
   end
   if FI.ahOpen and id then
-    text = text .. "\n|cff9e998f" .. (live and "Click a price to buy up to it, right-click to post under it."
-      or "Loading live listings...") .. "|r"
+    local hint = "Loading live listings..."
+    if live then
+      local book = FI.Ladder:Live(id)
+      hint = (book and book.itemKey) and "Buy gear at the Auction House. Right-click to post under a price."
+        or "Click a price to buy up to it, right-click to post under it."
+    end
+    text = text .. "\n|cff9e998f" .. hint .. "|r"
     FI.Ladder:Load(id, true) -- keeps them current while you watch (every 30 s at most)
   end
   tab.wall:SetText(text)
@@ -511,11 +516,15 @@ function T:LadderTip(row)
   if live then
     local qty, cost = L.UpTo(live.levels, row.index)
     GameTooltip:AddLine(" ")
-    if qty > 0 then
+    if live.itemKey then
+      GameTooltip:AddLine("Buy gear at the Auction House.", 0.55, 0.58, 0.64, true)
+    elseif qty > 0 then
       GameTooltip:AddLine(("Click: buy all %s up to here for %s (%s each on average)"):format(FI.Number(qty), FI.Money(cost), FI.Money(math.floor(cost / qty + 0.5))), 0.4, 0.78, 0.38, true)
     end
     GameTooltip:AddLine(("Right-click: post yours at %s"):format(FI.Money(L.PostPrice(live.levels, row.index))), 0.94, 0.38, 0.23, true)
-    GameTooltip:AddLine("Buying asks the game for its price first; nothing is bought until you click Buy.", 0.55, 0.58, 0.64, true)
+    if not live.itemKey then
+      GameTooltip:AddLine("Buying asks the game for its price first; nothing is bought until you click Buy.", 0.55, 0.58, 0.64, true)
+    end
   elseif FI.ahOpen then
     GameTooltip:AddLine("From the last scan. Click to load live listings.", 0.55, 0.58, 0.64, true)
   else

@@ -1077,7 +1077,7 @@ SlashCmdList.GOONBERG = function(msg)
     if rest:lower() == "debug" then
       FI.Ladder:Debug()
     else
-      FI:Print("The price ladder is Market Depth on the Chart tab. With the Auction House open: click a price to buy everything up to it, right-click to post just under it.")
+      FI:Print("The price ladder is Market Depth on the Chart tab. With the Auction House open: click a price to buy everything up to it, right-click to post just under it. Gear is bought at the Auction House.")
     end
   elseif cmd == "quickbuy" then
     if rest:lower() == "debug" then

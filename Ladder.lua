@@ -1,13 +1,13 @@
 -- Goonberg Terminal: the price ladder. The Chart tab's Market Depth, made tradable
 -- while the Auction House is open:
 --   live listings: every price level of the item, with yours marked, refreshed as you go
---   click a level        -> buy everything listed up to that price
+--   click a level        -> buy everything listed up to that price (stackable goods)
 --   right-click a level  -> post yours 1c under it (at it, when the level is all yours)
 -- Buying takes two clicks of your own. The first asks the game to price the purchase;
 -- the game answers with its own quote (the listings may have moved since), and only a
 -- second click, on that quote, buys. Nothing is bought without it.
--- Commodities only (stackable goods: cloth, herbs, flasks...). Gear is listed one
--- auction at a time and bought at the AH itself.
+-- Click-to-buy is commodities only (cloth, herbs, flasks...). Gear is listed one
+-- auction at a time: the ladder shows those listings live, and you buy them at the AH.
 ---@type string, GoonbergTerminal
 local _, FI = ...
 ---@class GT.Ladder
@@ -19,7 +19,7 @@ L.QUOTE_TIMEOUT = 20  -- a quote not confirmed by then is let go
 L.AUTO_EVERY = 30     -- seconds between automatic loads of one item's listings
 L.MOVED = 1.02        -- a quote this much over what the ladder showed is flagged
 
-L.live = {}           -- itemID -> { t = GetTime(), levels = { { price, qty, own }, ... }, listed }
+L.live = {}           -- itemID -> { t, levels = { { price, qty, own }, ... }, listed [, itemKey] }
 L.order = nil         -- the purchase being priced or confirmed (see L:Buy)
 L.asked = {}          -- itemID -> GetTime() its listings were last asked for
 
@@ -107,6 +107,34 @@ function L:Read(id)
   return levels, listed
 end
 
+-- One gear auction, shaped like a commodity row so L.Group can price it.
+-- buyoutAmount is the auction's total. containsOwnerItem is how the item search
+-- says the auction is yours (a commodity row says the same thing with numOwnerItems).
+local function itemRow(info)
+  local q, total = info.quantity, info.buyoutAmount
+  if not q or q <= 0 or not total or total <= 0 then return nil end
+  local unit = math.floor(total / q)
+  if unit <= 0 then return nil end
+  return { unitPrice = unit, quantity = q, numOwnerItems = info.containsOwnerItem and q or 0 }
+end
+
+-- The game's current item-search results for this itemKey. nil when they can't be read
+-- (a real empty book is an empty ladder, so the chart stops waiting).
+function L:ReadItem(itemKey)
+  local ca = CA()
+  if not (itemKey and ca and ca.GetNumItemSearchResults and ca.GetItemSearchResultInfo) then return nil end
+  local ok, n = pcall(ca.GetNumItemSearchResults, itemKey)
+  if not ok or type(n) ~= "number" then return nil end
+  local rows = {}
+  for i = 1, n do
+    local ok2, info = pcall(ca.GetItemSearchResultInfo, itemKey, i)
+    local row = ok2 and info and itemRow(info)
+    if row then rows[#rows + 1] = row end
+  end
+  local levels, listed = L.Group(rows)
+  return levels, listed
+end
+
 local function searchReady()
   local ca = CA()
   if ca and ca.IsThrottledMessageSystemReady then
@@ -116,7 +144,20 @@ local function searchReady()
   return true
 end
 
--- Ask the AH for this item's listings (they arrive as COMMODITY_SEARCH_RESULTS_UPDATED).
+-- The itemKey a gear search came back with. Refresh that book; never the commodity one.
+function L:LoadItem(id, now)
+  local ca = CA()
+  local key = self.live[id] and self.live[id].itemKey
+  if not (ca and key) then return false end
+  local sent = false
+  if ca.RefreshItemSearchResults then sent = pcall(ca.RefreshItemSearchResults, key) end
+  if not sent and ca.SendSearchQuery then sent = pcall(ca.SendSearchQuery, key, {}, false) end
+  if sent then self.asked[id] = now end
+  return sent
+end
+
+-- Ask the AH for this item's listings. A stackable good answers with
+-- COMMODITY_SEARCH_RESULTS_UPDATED; gear answers with ITEM_SEARCH_RESULTS_UPDATED.
 -- auto: only if they haven't been asked for in the last AUTO_EVERY seconds.
 function L:Load(id, auto)
   local ca = CA()
@@ -124,6 +165,8 @@ function L:Load(id, auto)
   local now = GetTime()
   if auto and self.asked[id] and now - self.asked[id] < self.AUTO_EVERY then return false end
   if not searchReady() then return false end
+  local lv = self.live[id]
+  if lv and lv.itemKey then return self:LoadItem(id, now) end
   local sent = false
   if self.live[id] and ca.RefreshCommoditySearchResults then
     sent = pcall(ca.RefreshCommoditySearchResults, id)
@@ -146,6 +189,47 @@ FI:On("COMMODITY_SEARCH_RESULTS_UPDATED", function(_, id)
   end
   FI:Fire("FI_LADDER", id)
 end)
+
+-- Item searches arrive a page at a time. The added-results event can fire inside
+-- the request for the next page, so a book that never says it is complete stops here.
+local MAX_ITEM_PAGES = 50
+local itemPages = 0
+
+local function copyKey(key)
+  if type(key) ~= "table" or type(key.itemID) ~= "number" then return nil end
+  return {
+    itemID = key.itemID,
+    itemLevel = key.itemLevel or 0,
+    itemSuffix = key.itemSuffix or 0,
+    battlePetSpeciesID = key.battlePetSpeciesID or 0,
+  }
+end
+
+local function requestMoreItems(itemKey)
+  if itemPages >= MAX_ITEM_PAGES or not FI.ahOpen then return end
+  local ca = CA()
+  if not (ca and ca.HasFullItemSearchResults and ca.RequestMoreItemSearchResults) then return end
+  if not searchReady() then return end
+  local ok, full = pcall(ca.HasFullItemSearchResults, itemKey)
+  if not ok or full ~= false then return end
+  itemPages = itemPages + 1
+  pcall(ca.RequestMoreItemSearchResults, itemKey)
+end
+
+-- key is the event's itemKey. Results are stored under itemID, which is what the Chart looks up.
+local function itemResults(event, itemKey)
+  if not FI.ahOpen then return end
+  if event == "ITEM_SEARCH_RESULTS_UPDATED" then itemPages = 0 end
+  local key = copyKey(itemKey)
+  if not key then return end
+  local levels, listed = L:ReadItem(key)
+  if not levels then return end
+  L.live[key.itemID] = { t = GetTime(), levels = levels, listed = listed, itemKey = key }
+  FI:Fire("FI_LADDER", key.itemID)
+  requestMoreItems(key)
+end
+FI:On("ITEM_SEARCH_RESULTS_UPDATED", itemResults)
+FI:On("ITEM_SEARCH_RESULTS_ADDED", itemResults)
 
 -- ---------------------------------------------------------------------------
 -- Buying: click a level (L:Buy), the game quotes, click Buy (L:Confirm)
@@ -173,6 +257,7 @@ function L:Buy(id, i)
   end
   local live = self:Live(id)
   if not live then return false, "Loading live listings first: click again in a moment." end
+  if live.itemKey then return false, "Buy gear at the Auction House. The ladder only buys stackable goods." end
   local lv = live.levels[i]
   if not lv then return false, nil end
   local qty, cost = L.UpTo(live.levels, i)
@@ -274,6 +359,21 @@ function L:Debug()
   FI:Print("Ladder: AH %s; live results %s; buy %s/%s; refresh %s; search %s.", FI.ahOpen and "open" or "closed",
     has("GetCommoditySearchResultInfo"), has("StartCommoditiesPurchase"), has("ConfirmCommoditiesPurchase"),
     has("RefreshCommoditySearchResults"), has("SendSearchQuery"))
+  FI:Print("Item search: results %s, refresh %s, more %s.",
+    has("GetItemSearchResultInfo"), has("RefreshItemSearchResults"), has("RequestMoreItemSearchResults"))
+  local id = FI.ChartTab and FI.ChartTab.itemID
+  if not id then
+    FI:Print("No item on the Chart.")
+  else
+    local live, name = self.live[id], FI:ItemName(id) or tostring(id)
+    if not live then
+      FI:Print("%s: no live listings stored.", name)
+    else
+      local age = math.max(0, GetTime() - (live.t or 0))
+      FI:Print("%s: %s listings, %s listed, %s old.", name, live.itemKey and "item" or "commodity",
+        FI.Number(live.listed or 0), FI.Duration(age))
+    end
+  end
   local o = self.order
   if o then
     FI:Print("Order: %s x%s up to %s, %s%s.", FI:ItemName(o.id) or o.id, o.qty, FI.Money(o.upTo), o.state,
