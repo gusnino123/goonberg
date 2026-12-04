@@ -100,12 +100,20 @@ local function makeRow(parent, i)
   return r
 end
 
+local function resolveName(row, data)
+  if not row.name or row.loading then
+    local name, loading = FI:ItemName(row.id)
+    if name ~= row.name then data.defaultOrder = nil; row.lname = nil end
+    row.name, row.loading = name, loading
+  end
+end
+
 local function updateRow(r, i)
   local row = O.rows[i]
   r.itemID = row.id
   r.cells.rank:SetText(i)
   r.icon:SetTexture(FI:ItemIcon(row.id))
-  if row.loading then row.name, row.loading = FI:ItemName(row.id); row.lname = nil end
+  resolveName(row, O.displayData)
   r.name:SetText(row.name)
   r.name:SetTextColor(FI:ItemQualityColor(row.id))
   r.cat:ClearAllPoints()
@@ -338,15 +346,25 @@ function O:Refresh()
   local realm = FI:Realm()
   local now = time()
   local data, building = H.OverviewAsync(realm, now)
-  if building then self:SetBuilding(true) end
-  if not data then return end -- first build still running; FI_OVERVIEW_READY refreshes
+  self:SetBuilding(building)
   local tf = TF[self.tf]
-
-  -- Cards
   local level = H.IndexLevel(realm)
   local ich = H.IndexChange(realm, now, tf.win)
   setCard(self.cards[1], level and ("%.1f"):format(level) or "-", ich and FI.Percent(ich) or "", ich,
     ("Top %d items by gold traded"):format(H.INDEX_SIZE))
+  if not data then
+    -- On a market switch, clear the previous market while the new rows build.
+    if self.displayRealm and self.displayRealm ~= realm then
+      for i = 2, #self.cards do setCard(self.cards[i]) end
+      self.displayData, self.rows = nil, {}
+      self.list:SetCount(0)
+      self.empty:Hide()
+      self.footer:SetText("")
+    end
+    self.displayRealm = realm
+    return
+  end
+  self.displayRealm, self.displayData = realm, data
   setCard(self.cards[2], FI.Coins(data.gold[tf.sold] or 0), nil, nil, tf.long .. ", estimated")
   setCard(self.cards[3], FI.Number(data.listed), nil, nil, ("%s items tracked"):format(FI.Number(#data.rows)))
 
@@ -367,8 +385,9 @@ function O:Refresh()
   self.cards[5].sub:SetTextColor(C.down[1], C.down[2], C.down[3])
 
   -- Rows
-  local rows = {}
-  for _, s in ipairs(data.rows) do
+  local rows, copper = {}, true
+  local defaultSort = self.sort == "sold" and self.tf == "24h" and self.dir < 0
+  for _, s in ipairs(defaultSort and data.defaultOrder or data.rows) do
     -- picking a category by name shows it even if it's also hidden
     local ok = (self.cat == "All" and not hidden[s.cat]) or s.cat == self.cat
     if ok and (self.minP or self.maxP) then
@@ -381,37 +400,42 @@ function O:Refresh()
     end
     if ok then
       -- looked up once per scan, not every refresh (again if the game was still loading it)
-      if not s.name or s.loading then s.name, s.loading = FI:ItemName(s.id); s.lname = nil end
+      resolveName(s, data)
       if self.search ~= "" then
         s.lname = s.lname or s.name:lower()
         if not s.lname:find(self.search, 1, true) then ok = false end
       end
     end
-    if ok then rows[#rows + 1] = s end
+    if ok then
+      rows[#rows + 1] = s
+      if s.price >= 10000 then copper = false end
+    end
   end
-  local sk, dir = self.sort, self.dir
-  local function val(s)
-    if sk == "price" then return s.price
-    -- sorting by change puts thin markets (1-2 listed) after real ones
-    elseif sk == "chgA" then return not s.thin and s[self:ColAKey()] or nil
-    elseif sk == "chg7" then return not s.thin and s.c7 or nil
-    elseif sk == "qty" then return s.qty
-    else return s[tf.sold] end
+  if not (defaultSort and data.defaultOrder) then
+    local sk, dir = self.sort, self.dir
+    local function val(s)
+      if sk == "price" then return s.price
+      -- sorting by change puts thin markets (1-2 listed) after real ones
+      elseif sk == "chgA" then return not s.thin and s[self:ColAKey()] or nil
+      elseif sk == "chg7" then return not s.thin and s.c7 or nil
+      elseif sk == "qty" then return s.qty
+      else return s[tf.sold] end
+    end
+    -- work out each row's sort value once, not on every comparison
+    for i = 1, #rows do local r = rows[i]; r._sv = val(r) or false end
+    table.sort(rows, function(a, b)
+      local va, vb = a._sv, b._sv
+      if va == false then va = nil end
+      if vb == false then vb = nil end
+      if va == nil and vb == nil then return a.name < b.name end
+      if va == nil then return false end -- missing values always last
+      if vb == nil then return true end
+      if va == vb then return a.name < b.name end
+      if dir < 0 then return va > vb else return va < vb end
+    end)
   end
-  -- work out each row's sort value once, not on every comparison
-  for i = 1, #rows do local r = rows[i]; r._sv = val(r) or false end
-  table.sort(rows, function(a, b)
-    local va, vb = a._sv, b._sv
-    if va == false then va = nil end
-    if vb == false then vb = nil end
-    if va == nil and vb == nil then return a.name < b.name end
-    if va == nil then return false end -- missing values always last
-    if vb == nil then return true end
-    if va == vb then return a.name < b.name end
-    if dir < 0 then return va > vb else return va < vb end
-  end)
   self.rows = rows
-  PRICE:Fit(rows, "price")
+  PRICE.copper = copper
   local filterKey = table.concat({ self.cat, self.move, self.tf, self.sort, self.dir, self.search,
     self.minP or "", self.maxP or "" }, "|")
   if self.lastFilter ~= filterKey then

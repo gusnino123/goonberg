@@ -381,26 +381,6 @@ function UI:Build()
   dot:SetPoint("RIGHT", status, "LEFT", -6, 0)
   self.statusDot = dot
 
-  self.tabs.overview = FI.OverviewTab:Build(body)
-  self.tabs.chart = FI.ChartTab:Build(body)
-  self.tabs.deals = FI.DealsTab:Build(body)
-  self.tabs.lab = FI.LabTab:Build(body)
-  self.tabs.loot = FI.LootTab:Build(body)
-  self.tabs.pnl = FI.PnLTab:Build(body)
-  self.tabs.craft = FI.CraftTab:Build(body)
-  self.tabs.auctions = FI.AuctionsTab:Build(body)
-  self.tabs.worth = FI.PortfolioTab:Build(body)
-  -- The newest tab is built on its own: if it fails, the error is reported and the
-  -- other tabs still work (an empty Ledger tab instead of a broken window).
-  local built, ledger = pcall(function() return FI.LedgerTab:Build(body) end)
-  if not built then
-    geterrorhandler()(ledger)
-    if FI.LedgerTab and FI.LedgerTab.frame then FI.LedgerTab.frame:Hide() end
-    ledger = CreateFrame("Frame", nil, body)
-    ledger:SetAllPoints()
-  end
-  self.tabs.ledger = ledger
-
   -- The game's open and close sounds. f.quiet skips them when the window opens and
   -- closes along with the Auction House, which plays its own.
   f:HookScript("OnShow", function()
@@ -445,7 +425,6 @@ function UI:Build()
   f:SetScript("OnSizeChanged", function() FI:Debounce("relayout", 0.1, function() UI:Relayout() end) end)
 
   restorePosition(f)
-  self:Show("overview", true)
   return f
 end
 
@@ -524,24 +503,45 @@ function UI:ResetSize()
   end
 end
 
-function UI:Show(tab, noOpen)
+-- Main.lua loads before the tab modules. Resolve the module on first visit,
+-- then keep its frame (and selection, filters and scroll position) for reuse.
+local tabModules = {
+  overview = "OverviewTab", chart = "ChartTab", deals = "DealsTab", lab = "LabTab",
+  loot = "LootTab", pnl = "PnLTab", craft = "CraftTab", auctions = "AuctionsTab",
+  worth = "PortfolioTab", ledger = "LedgerTab",
+}
+
+function UI:Show(tab)
   self:Build()
   tab = tab or self.current or "overview"
+  local page = self.tabs[tab]
+  if not page then
+    local module = FI[tabModules[tab]]
+    local ok, result = pcall(function() return module:Build(self.body) end)
+    if ok then
+      page = result
+    else
+      geterrorhandler()(result)
+      if module and module.frame then module.frame:Hide() end
+      page = CreateFrame("Frame", nil, self.body)
+      page:SetAllPoints()
+    end
+    self.tabs[tab] = page
+  end
+  if self.current and self.current ~= tab then self.tabs[self.current]:Hide() end
   self.current = tab
-  for name, t in pairs(self.tabs) do t:SetShown(name == tab) end
+  page:Show()
   self.sidebar:Select(tab)
-  if not noOpen then self.frame:Show() end
-  if self.tabs[tab].Refresh then self.tabs[tab]:Refresh() end
+  self.frame:Show()
+  if page.Refresh then page:Refresh() end
 end
 
 function UI:Toggle()
-  self:Build()
-  if self.frame:IsShown() then self.frame:Hide() else self:Show() end
+  if self.frame and self.frame:IsShown() then self.frame:Hide() else self:Show() end
 end
 
 function UI:ShowItem(itemID)
-  self:Build()
-  if itemID then FI.ChartTab:SetItem(itemID) end
+  if itemID then FI.ChartTab.itemID = itemID end
   self:Show("chart")
 end
 
@@ -745,7 +745,7 @@ function UI:CheckLayout()
   self.checking = true
   self:Build()
   local f = self.frame
-  local w, h, tab = f:GetWidth(), f:GetHeight(), self.current
+  local w, h, tab = f:GetWidth(), f:GetHeight(), self.current or "overview"
   local views = { loot = FI.LootTab.view, craft = FI.CraftTab.view, pnl = FI.PnLTab.view, ledger = FI.LedgerTab.view,
     lab = FI.LabTab.strategy, chart = FI.ChartTab.view, deals = FI.DealsTab.view, worth = FI.PortfolioTab.view }
   FI:Print("Checking the layout of every tab at the smallest window size...")

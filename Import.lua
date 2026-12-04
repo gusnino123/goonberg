@@ -37,6 +37,7 @@ function I:Run(manual)
   self.realm = FI:Market("home")
   self.realm.importSeen = self.realm.importSeen or {}
   FI.db.importSeen = nil
+  self.newScanDay = false
   self.day0 = A.Constants.SCAN_DAY_0
   self.running = true
   if manual then FI:Print("Importing Auctionator's price history for %s items...", FI.Number(#keys)) end
@@ -77,7 +78,10 @@ worker:SetScript("OnUpdate", function(self)
       if newest and #points > 0 then seen[key] = newest end
       -- Auctionator scanned on these days too (used to judge how rare items are)
       realm.scanDays = realm.scanDays or {}
-      for _, pt in ipairs(points) do realm.scanDays[math.floor(pt[1] / 86400)] = true end
+      for _, pt in ipairs(points) do
+        local day = math.floor(pt[1] / 86400)
+        if not realm.scanDays[day] then realm.scanDays[day], I.newScanDay = true, true end
+      end
       if added > 0 then
         I.items = I.items + 1
         I.points = I.points + added
@@ -89,11 +93,13 @@ worker:SetScript("OnUpdate", function(self)
     self:Hide()
     I.running, I.realm = false, nil
     FI.db.lastImport = time()
-    FI.History.cache = nil
     if I.points > 0 or I.manual then
       FI:Print("Imported %s days of price history for %s items from Auctionator.", FI.Number(I.points), FI.Number(I.items))
     end
-    FI:Fire("FI_DATA_MERGED", "Auctionator")
+    if I.points > 0 or I.newScanDay then
+      FI.History.cache = nil
+      FI:Fire("FI_DATA_MERGED", "Auctionator")
+    end
   end
 end)
 

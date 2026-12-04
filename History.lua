@@ -365,6 +365,7 @@ local function change(from, to)
 end
 
 H.WINDOWS = { c15 = 900, c1 = 3600, c6 = 6 * 3600, c12 = 12 * 3600, c24 = DAY, c7 = 7 * DAY }
+
 -- the same windows, shortest first, for the single pass in Stats
 local WIN_LIST = {}
 for key, w in pairs(H.WINDOWS) do WIN_LIST[#WIN_LIST + 1] = { key, w } end
@@ -372,8 +373,7 @@ table.sort(WIN_LIST, function(a, b) return a[2] < b[2] end)
 local LONGEST = WIN_LIST[#WIN_LIST][2]
 
 -- Everything the tooltip, overview and chart header need for one item.
--- One backward pass over the last 14 days of history (older points are never
--- touched), which matters with thousands of items.
+-- Sales use the last week. Each price comparison uses its own time window.
 ---@param it GT.Item
 ---@param now integer?
 ---@return table stats  price, min, qty, listings, seen, change per window (c15, c1, ...), sold per window, soldPerDay
@@ -392,40 +392,39 @@ function H.Stats(it, now)
   -- Est. sold: units that left the AH between two scans no more than 12 hours
   -- apart. "Per day" divides by the time actually watched that way.
   local sold15, sold1, sold6, sold12, sold24, sold7, watched = 0, 0, 0, 0, 0, 0, 0
-  local found, nextW, nWin = {}, 1, #WIN_LIST
-  local stopT = math.min(ref - 2 * LONGEST, now - 7 * DAY)
-  local n = #h
-  local i = n - STRIDE + 1
-  while i >= 1 do
+  local nextWindow, window = 1, WIN_LIST[1]
+  local cutoff = ref - window[2]
+  local stop = math.min(ref - 2 * LONGEST, now - 7 * DAY)
+  for i = #h - STRIDE + 1, 1, -STRIDE do
     local t = h[i]
-    if t < stopT then break end
-    local m, sold = h[i + 1], H.SoldAt(h, i)
+    if t < stop then break end
     local age = now - t
     if age <= 7 * DAY then
-      sold7 = sold7 + sold
-      if age <= DAY then sold24 = sold24 + sold end
-      if age <= 12 * 3600 then sold12 = sold12 + sold end
-      if age <= 6 * 3600 then sold6 = sold6 + sold end
-      if age <= 3600 then sold1 = sold1 + sold end
-      if age <= 900 then sold15 = sold15 + sold end
-      if i > STRIDE then
+      if i > STRIDE and t ~= it.packT then
         local gap = t - h[i - STRIDE]
-        -- (a price pack's point says nothing about what sold since your scan)
-        if gap <= 12 * 3600 and t ~= it.packT then watched = watched + gap end
+        if gap <= 12 * 3600 then watched = watched + gap end
+      end
+      if (h[i + 3] or 0) > 0 then
+        local sold = H.SoldAt(h, i)
+        sold7 = sold7 + sold
+        if age <= DAY then
+          sold24 = sold24 + sold
+          if age <= 12 * 3600 then sold12 = sold12 + sold end
+          if age <= 6 * 3600 then sold6 = sold6 + sold end
+          if age <= 3600 then sold1 = sold1 + sold end
+          if age <= 900 then sold15 = sold15 + sold end
+        end
       end
     end
-    -- windows are sorted shortest first, so only the next unresolved one can match
-    while nextW <= nWin and m > 0 and t <= ref - WIN_LIST[nextW][2] and not H.Spike(h, i) do
-      local w = WIN_LIST[nextW][2]
-      found[WIN_LIST[nextW][1]] = (t >= ref - 2 * w) and m or false
-      nextW = nextW + 1
+    if window and t <= cutoff and h[i + 1] > 0 and not H.Spike(h, i) then
+      repeat
+        if t >= cutoff - window[2] then s[window[1]] = change(h[i + 1], it.mkt) end
+        nextWindow = nextWindow + 1
+        window = WIN_LIST[nextWindow]
+        if window then cutoff = ref - window[2] end
+      until not window or t > cutoff
     end
-    if nextW > nWin and age > 7 * DAY then break end
-    i = i - STRIDE
-  end
-  for k = 1, #WIN_LIST do
-    local key = WIN_LIST[k][1]
-    s[key] = found[key] and change(found[key], it.mkt) or nil
+    if not window and age > 7 * DAY then break end
   end
   s.sold15, s.sold1, s.sold6, s.sold12, s.sold24, s.sold7 = sold15, sold1, sold6, sold12, sold24, sold7
   s.watched = watched
@@ -601,6 +600,7 @@ local function addItem(b, itemID, it)
   if (s.qty > 0 or s.sold7 > 0 or recent) and s.price then
     s.id = itemID
     s.cat = FI:Category(itemID)
+    s.name, s.loading = FI:ItemName(itemID)
     b.rows[#b.rows + 1] = s
     -- "on the AH now": listed in a recent scan. Items that aren't have no
     -- current price to compare, so their changes are blank ("-"), not stale moves.
@@ -616,9 +616,48 @@ local function addItem(b, itemID, it)
   end
 end
 
+-- Prepare the opening table order in the same frame budget as the statistics.
+-- Sort short runs then merge them in slices. Keep rows in their original order
+-- for other views and for ties on the gainer and loser cards.
+local function soldFirst(a, b)
+  if a.sold24 == b.sold24 then return a.name < b.name end
+  return a.sold24 > b.sold24
+end
+
+local function orderOverview(b)
+  local count, width = #b.rows, 128
+  local ordered, chunk = {}, {}
+  for start = 1, count, width do
+    local size = math.min(width, count - start + 1)
+    for j = 1, size do chunk[j] = b.rows[start + j - 1] end
+    for j = #chunk, size + 1, -1 do chunk[j] = nil end
+    table.sort(chunk, soldFirst)
+    for j = 1, size do ordered[start + j - 1] = chunk[j] end
+    if debugprofilestop() >= b.stopAt then coroutine.yield() end
+  end
+  local scratch = {}
+  while width < count do
+    for first = 1, count, 2 * width do
+      local mid, last = math.min(first + width - 1, count), math.min(first + 2 * width - 1, count)
+      local left, right = first, mid + 1
+      for j = first, last do
+        if right > last or (left <= mid and not soldFirst(ordered[right], ordered[left])) then
+          scratch[j], left = ordered[left], left + 1
+        else
+          scratch[j], right = ordered[right], right + 1
+        end
+        if j % 128 == 0 and debugprofilestop() >= b.stopAt then coroutine.yield() end
+      end
+    end
+    ordered, scratch = scratch, ordered
+    width = width * 2
+  end
+  b.defaultOrder = ordered
+end
+
 local function finishBuild(b)
   H.cache = {
-    realm = b.realm, scan = b.scan, rows = b.rows,
+    realm = b.realm, scan = b.scan, rows = b.rows, defaultOrder = b.defaultOrder, warmAt = b.warm and b.now or nil,
     listed = b.listed, gold = b.gold, gold24 = b.gold.sold24, gold7 = b.gold.sold7,
   }
   return H.cache
@@ -631,53 +670,70 @@ function H.Overview(realm, now)
   return finishBuild(b)
 end
 
--- Same as Overview, but spread over several frames (~8 ms each) so opening the
+-- Same as Overview, but spread over several frames so opening the
 -- window or finishing a scan never freezes the game. Returns the current rows if
 -- they're up to date; otherwise returns the previous rows (or nil the first time)
 -- and fires FI_OVERVIEW_READY when the new ones are done.
 local builder = CreateFrame("Frame")
 builder:Hide()
-local BUILD_MS = 8
+local BUILD_MS = 4
 builder:SetScript("OnUpdate", function(self)
   local b = H.building
-  if not b or b.realm ~= FI:Realm() then H.building = nil; self:Hide(); return end
-  local stopAt = FI:WorkUntil(BUILD_MS)
+  if not b or b.realm ~= FI:Realm() or b.scan ~= b.realm.lastScan then H.building = nil; self:Hide(); return end
+  b.stopAt = FI:WorkUntil(b.warm and 1 or BUILD_MS)
   local items = b.realm.items
-  local n = 0
-  while true do
+  while b.i < #b.ids do
     b.i = b.i + 1
     local id = b.ids[b.i]
-    if id == nil then
-      H.building = nil
-      self:Hide()
-      finishBuild(b)
-      FI:Fire("FI_OVERVIEW_READY")
-      return
-    end
     local it = items[id]
     if it then addItem(b, id, it) end
-    n = n + 1
-    if n % 25 == 0 and debugprofilestop() > stopAt then return end
+    if debugprofilestop() >= b.stopAt then return end
   end
+  b.orderJob = b.orderJob or coroutine.create(orderOverview)
+  local ok, err = coroutine.resume(b.orderJob, b)
+  if not ok then H.building = nil; self:Hide(); error(err) end
+  if coroutine.status(b.orderJob) ~= "dead" then return end
+  H.building = nil
+  self:Hide()
+  finishBuild(b)
+  FI:Fire("FI_OVERVIEW_READY")
 end)
 
-function H.OverviewAsync(realm, now)
+function H.OverviewAsync(realm, now, warm)
   local c = H.cache
-  if c and c.realm == realm and c.scan == realm.lastScan then return c, false end
+  if c and c.realm == realm and c.scan == realm.lastScan and (not c.warmAt or now - c.warmAt < 60) then
+    if not warm then c.warmAt = nil end
+    return c, false
+  end
   local b = H.building
-  -- small realms: just build it now, it takes no time
-  local count = 0
-  for _ in pairs(realm.items) do count = count + 1; if count > 1500 then break end end
-  if count <= 1500 then H.building = nil; return H.Overview(realm, now), false end
-  if not (b and b.realm == realm and b.scan == realm.lastScan) then
+  if not (b and b.realm == realm and b.scan == realm.lastScan) or (b.warm and now - b.now >= 60) then
     -- snapshot the item IDs: scans and syncs may add items while we work
     b = newBuild(realm, now)
     b.ids, b.i = {}, 0
     for id in pairs(realm.items) do b.ids[#b.ids + 1] = id end
+    b.warm = warm
     H.building = b
     builder:Show()
+  elseif not warm then
+    b.warm = false
   end
   return (c and c.realm == realm) and c or nil, true
+end
+
+-- Use spare frames after login to get a head start on the first Overview.
+-- Opening it takes over the same build. A much later first visit refreshes the
+-- rolling sales windows while the prepared table is visible.
+FI:On("FI_READY", function()
+  C_Timer.After(0, function()
+    if not H.cache and not H.building and not FI.ahOpen then
+      H.OverviewAsync(FI:Realm(), time(), true)
+    end
+  end)
+end)
+
+-- Imports and shared replies can change an item without advancing lastScan.
+for _, event in ipairs({ "FI_SCAN_DONE", "FI_DATA_MERGED" }) do
+  FI:On(event, function() H.building = nil end)
 end
 
 -- Adds outside history to an item. `points` is a list of { t, mkt, qty }.
