@@ -381,7 +381,7 @@ function D:Refresh()
     local realm = FI:Realm()
     if realm.lastScan and realm.lastScan > 0 and time() - realm.lastScan <= FI.Deals.maxAge then
       -- a search is already queued right after each scan; only start one if not
-      if not FI.Deals:Running() and not FI:Pending("deals") then FI.Deals:Run() end
+      if not FI.Deals:Running() then FI.Deals:Run() end
       self.empty:SetText("Finding deals in the latest scan...")
     else
       self.empty:SetText("Deals come from the latest scan, and listings change fast.\nOpen the Auction House (or wait for a guildmate's scan) to find deals.")
@@ -453,9 +453,13 @@ function D:Refresh()
     :format(#rows, #rows == 1 and "" or "s", FI.Coins(total), FI:CutText(), FI.Ago(realm.lastScan)))
 end
 
-FI:On("FI_DEALS_READY", function() if D.frame and D.frame:IsShown() then D:Refresh() end end)
+FI:On("FI_DEALS_READY", function()
+  if D.frame and D.frame:IsVisible() then
+    C_Timer.After(0, function() if D.frame:IsVisible() then D:Refresh() end end)
+  end
+end)
 FI:On("FI_ITEM_LOADED", function()
   FI:Debounce("dealNames", 0.5, function()
-    if D.frame and D.frame:IsShown() then D:Refresh() end
+    if D.frame and D.frame:IsVisible() then D:Refresh() end
   end)
 end)

@@ -15,7 +15,6 @@ local STRIDE_OF_HISTORY = 4
 ---@class GT.Deals
 local DL = { minMargin = 0.05, alertMargin = 0.10, maxAge = 3600 }
 FI.Deals = DL
-local CUT = 0.05 -- the AH's cut: set for the market at the start of each search (FI:CutRate)
 DL.DE_MIN_MARGIN = 0.10      -- disenchant deals: at least this margin, whatever the screen asks
 DL.DE_PRICE_AGE = 24 * 3600  -- materials priced in the last day only
 DL.DE_SELL_DAYS = 2          -- count only as many as the materials' AH sales cover in 2 days
@@ -62,7 +61,8 @@ local PER_FRAME = 250
 
 -- Caches. Vendor prices never change; market values (14-day averages) move slowly, so
 -- they're refreshed every 3 hours instead of on every scan.
-local vendorCache, fairCache = {}, {}
+local vendorCache = {}
+local markets = setmetatable({}, { __mode = "k" })
 local FAIR_TTL = 3 * 3600
 
 local function vendorPrice(id)
@@ -76,17 +76,13 @@ end
 -- recent: the last 3 days' price (not counting this scan), and how many days it's from.
 -- A 14-day value lags a falling market: an item that lost 70% this week still had a
 -- "usual" price three times what it sells for now, and showed up as a huge flip.
-local function fairValue(id, it, now)
+local function fairValue(id, it, now, fairCache)
   local c = fairCache[id]
   if c and now - c.t < FAIR_TTL then return c.v, c.lt, c.r, c.rn end
   -- (with a price pack: its days count as well as yours)
   local full = FI:Item(id) or it
-  local v = FI.History.FairValue(full, now)
-  local lt = FI.History.LongTerm(full, now)
-  local r, rn = FI.History.RecentValue(full, now, 3)
-  -- and the last day's, for items falling by the hour (a new market finding its level)
-  local d1 = FI.History.RecentValue(full, now, 1)
-  if d1 and r and d1 < r then r = d1 end
+  local lt, r, rn = FI.History.DealValues(full, now)
+  local v = lt and lt.market
   fairCache[id] = { t = now, v = v, lt = lt, r = r, rn = rn }
   return v, lt, r, rn
 end
@@ -107,6 +103,15 @@ local function scanDays60(realm, now)
   for d in pairs(realm.scanDays or {}) do days[d] = true end
   for d in pairs(days) do if today - d <= 60 then n = n + 1 end end
   return n
+end
+
+local function searchMarket(realm, now)
+  local state = markets[realm]
+  if not state then
+    state = { fair = {}, alerted = {}, rareAlerted = {} }
+    markets[realm] = state
+  end
+  return { state = state, days = scanDays60(realm, now), keep = 1 - FI:CutRate() }
 end
 
 -- Is this item "rare"? Listed on at most half the days the AH was scanned, or
@@ -151,12 +156,30 @@ end
 -- Buy below this to make at least `margin` on each item you resell at `worth`
 local function cutoffFor(worth, margin) return worth / (1 + margin) end
 
+-- Six short scan gaps across three days are enough evidence to reject a flip
+-- with no buyers. Any recorded sale in the week qualifies it immediately.
+local function hasBuyers(h, now)
+  local gaps, days, seenDays = 0, 0, {}
+  for i = 1, #h, STRIDE_OF_HISTORY do
+    local t = h[i]
+    if now - t <= 7 * 86400 then
+      if (h[i + 3] or 0) > 0 then return true end
+      if i > STRIDE_OF_HISTORY and t - h[i - STRIDE_OF_HISTORY] <= 12 * 3600 then
+        gaps = gaps + 1
+        local day = math.floor(t / 86400)
+        if not seenDays[day] then seenDays[day], days = true, days + 1 end
+      end
+    end
+  end
+  return gaps < 6 or days < 3
+end
+
 -- One item: its best deal at the loosest margin (DL.FLOOR), or nil
 ---@param id integer
 ---@param it GT.Item
 ---@param now integer
 ---@return GT.Deal?
-local function evaluate(id, it, now)
+local function evaluate(id, it, now, market)
   local levels, qtyKnown = listings(it)
   local cheapest = levels[1]
   -- the item can change between queuing and evaluating (a new scan landed)
@@ -173,30 +196,32 @@ local function evaluate(id, it, now)
       best = { kind = kind, worth = worth, ref = ref, units = units, profit = profit, cap = cap }
     end
   end
-  local fair, lt, recent, recentDays = fairValue(id, it, now)
-  -- never resell above what it went for in the last few days: a falling item is worth
-  -- its recent price, not its 14-day one (rising items keep the lower 14-day value)
-  if fair and recent and recent < fair then fair = recent end
-  -- nor above the scan before this one: an item sliding all day (43g this morning, 17g
-  -- at the last scan, 8g now) is worth 17g at most, not its morning price
+  -- Random suffixes have their own histories. The base item's blended price
+  -- is never used to judge a rare find or flip for one of those variants.
+  local variants = FI.Suffix:Variants(FI:Realm(), id)
   local h = it.h
-  for i = #h - 3, 1, -STRIDE_OF_HISTORY do
-    if h[i] < it.seen and h[i + 1] > 0 then
-      if fair and now - h[i] <= 12 * 3600 and h[i + 1] < fair then fair = h[i + 1] end
-      break
+  local fair, lt, recent, recentDays
+  if not variants then
+    fair, lt, recent, recentDays = fairValue(id, it, now, market.state.fair)
+    if fair and recent and recent < fair then fair = recent end
+    if fair then
+      -- Cap a falling item's relist price at the previous scan.
+      for i = #h - 3, 1, -STRIDE_OF_HISTORY do
+        if h[i] < it.seen and h[i + 1] > 0 then
+          if now - h[i] <= 12 * 3600 then fair = math.min(fair, h[i + 1]) end
+          break
+        end
+      end
     end
   end
-  -- gear with random suffixes: its price mixes every suffix, so flips and rare finds
-  -- are judged per suffix further down, each against that suffix's own price
-  local variants = FI.Suffix:Variants(FI:Realm(), id)
 
   -- Rare find?
   local rarePct, rareMin, rareDays = DL:RareSettings()
-  if not variants and lt and lt.historical and lt.days >= rareDays and lt.historical >= rareMin
-    and isRare(it, lt, DL.realmDays or 0)
+  if lt and lt.historical and lt.days >= rareDays and lt.historical >= rareMin
     and cheapest <= lt.historical * (1 - rarePct) and cheapest < lt.typicalLow
     -- seen on 2+ of the last 3 days, it's not rare right now: judged by that price
-    and not (recent and (recentDays or 0) >= 2 and cheapest > recent * (1 - rarePct)) then
+    and not (recent and (recentDays or 0) >= 2 and cheapest > recent * (1 - rarePct))
+    and isRare(it, lt, market.days) then
     local relist = lt.historical
     if recent and (recentDays or 0) >= 2 then relist = math.min(relist, recent) end
     if qtyKnown then
@@ -204,7 +229,7 @@ local function evaluate(id, it, now)
         if levels[i] >= lt.typicalLow then relist = math.min(relist, levels[i] - 1); break end
       end
     end
-    local worth = relist * (1 - CUT)
+    local worth = relist * market.keep
     local cutoff = math.min(lt.typicalLow, cutoffFor(worth, DL.FLOOR))
     local units, profit = judge(levels, worth, cutoff)
     if units > 0 and profit > 0 then
@@ -217,37 +242,12 @@ local function evaluate(id, it, now)
     end
   end
 
-  -- A flip needs buyers: an item whose history spans 3+ days with nothing sold in the
-  -- last week has a "usual price" nobody pays. That's the price a seller can set by
-  -- just keeping listings up, then list a few "cheaper" as bait: not a deal.
-  -- (Sales are only measured between scans under 12 hours apart: it takes at least 6
-  -- such gaps on 3 different days in the last week before "none sold" is believed, so
-  -- someone who scans once a day still sees their deals.)
-  local buyers = true
-  do
-    local h, sold7, gaps, days, prevT = it.h, 0, 0, {}, nil
-    for i = 1, #h, STRIDE_OF_HISTORY do
-      local t = h[i]
-      if now - t <= 7 * 86400 then
-        sold7 = sold7 + math.max(0, h[i + 3] or 0)
-        if prevT and t - prevT <= 12 * 3600 then
-          gaps = gaps + 1
-          days[math.floor(t / 86400)] = true
-        end
-      end
-      prevT = t
-    end
-    local nDays = 0
-    for _ in pairs(days) do nDays = nDays + 1 end
-    if sold7 <= 0 and gaps >= 6 and nDays >= 3 then buyers = false end
-  end
-
-  if fair and not best and not variants and buyers then
+  if fair and not best and cheapest < cutoffFor(fair * market.keep, DL.FLOOR) and hasBuyers(h, now) then
     -- Realistic relist price: fair value, unless other sellers are already listed
     -- below it (after the cheap ones you'd buy out). Then you'd have to undercut them.
     local relist = fair
     if qtyKnown then
-      local dealLine = fair * (1 - CUT) / (1 + DL.FLOOR)
+      local dealLine = fair * market.keep / (1 + DL.FLOOR)
       for i = 1, #levels, 2 do
         if levels[i] >= dealLine then
           relist = math.min(fair, levels[i] - 1)
@@ -255,7 +255,7 @@ local function evaluate(id, it, now)
         end
       end
     end
-    consider("Flip", relist * (1 - CUT), fair)                     -- relist: the AH takes its cut
+    consider("Flip", relist * market.keep, fair)                     -- relist: the AH takes its cut
     if best and best.kind == "Flip" then best.relist = relist end
   end
   if variants then
@@ -265,11 +265,11 @@ local function evaluate(id, it, now)
       local vfair = vl and vl[1] and v.seen and now - v.seen <= DL.maxAge and FI.Suffix:Value(v, now)
       if vfair then
         local relist = vfair
-        local dealLine = vfair * (1 - CUT) / (1 + DL.FLOOR)
+        local dealLine = vfair * market.keep / (1 + DL.FLOOR)
         for i = 1, #vl, 2 do
           if vl[i] >= dealLine then relist = math.min(vfair, vl[i] - 1); break end
         end
-        local worth = relist * (1 - CUT)
+        local worth = relist * market.keep
         local cutoff = cutoffFor(worth, DL.FLOOR)
         if vl[1] < cutoff then
           local units, profit = judge(vl, worth, cutoff)
@@ -288,13 +288,13 @@ local function evaluate(id, it, now)
     -- mats sold on the AH, priced in the last day; count only as many units as the
     -- mats' sales cover in DE_SELL_DAYS (buying more would flood their market)
     local de, complete, parts = DE:Value(id, DL.DE_PRICE_AGE)
-    if de and complete and parts and cheapest < cutoffFor(de * (1 - CUT), DL.DE_MIN_MARGIN) then
+    if de and complete and parts and cheapest < cutoffFor(de * market.keep, DL.DE_MIN_MARGIN) then
       local pace, slowest, mats = DE:ItemsPerDay(parts, de, now)
       local cap = pace and math.max(1, math.floor(pace * DL.DE_SELL_DAYS + 1e-6)) -- 19.999... is 20
-      consider("Disenchant", de * (1 - CUT), de, cap)
+      consider("Disenchant", de * market.keep, de, cap)
       if best and best.kind == "Disenchant" then
         best.pace, best.slowest, best.mats = pace, slowest, mats
-        best.sdEach = DE:Spread(parts) * (1 - CUT)
+        best.sdEach = DE:Spread(parts) * market.keep
       end
     end
   end
@@ -414,17 +414,12 @@ end
 
 local function finish(d, now)
   d.cat = DL:Category(d.id)
-  if d.kind == "Disenchant" then
-    -- what matters is selling the materials: items' worth of them sold a day
-    d.soldPerDay = d.pace
-  else
-    local it = FI:Realm().items[d.id]
-    d.soldPerDay = it and FI.History.Stats(it, now).soldPerDay
-  end
-  -- which way it's heading: its price over 7 days, and its sales (Deals tab columns)
+  if d.kind == "Disenchant" then d.soldPerDay = d.pace end
   local it = FI:Realm().items[d.id]
   if it then
-    d.c7 = FI.History.Stats(it, now).c7
+    local stats = FI.History.Stats(it, now)
+    if d.kind ~= "Disenchant" then d.soldPerDay = stats.soldPerDay end
+    d.c7 = stats.c7
     d.volTrend = FI.History.VolumeTrend(it, now)
   end
   d.name, d.loading = FI:ItemName(d.id)
@@ -456,60 +451,14 @@ end
 function DL:Find(now)
   now = now or time()
   local realm = FI:Realm()
-  CUT = FI:CutRate()
-  self.realmDays = scanDays60(realm, now)
+  local market = searchMarket(realm, now)
   local raw = {}
   for _, id in ipairs(candidates(realm, now, self.maxAge)) do
-    local d = evaluate(id, realm.items[id], now)
+    local d = evaluate(id, realm.items[id], now, market)
     if d then finish(d, now); raw[#raw + 1] = d end
   end
-  self.last = { scan = realm.lastScan, raw = raw, at = now }
+  self.last = { realm = realm, scan = realm.lastScan, raw = raw, at = now }
   return self:Filter(raw, self.minMargin)
-end
-
--- The same search spread over many frames, so a big AH never freezes the game.
--- onDone(raw) runs when it's finished. A newer run replaces one still going.
-local runner = CreateFrame("Frame")
-runner:Hide()
-function DL:Run(onDone)
-  local realm = FI:Realm()
-  local now = time()
-  CUT = FI:CutRate()
-  self.realmDays = scanDays60(realm, now)
-  self.job = { ids = candidates(realm, now, self.maxAge), i = 0, raw = {}, now = now, scan = realm.lastScan, onDone = onDone }
-  runner:Show()
-end
-function DL:Running() return self.job ~= nil end
-
-runner:SetScript("OnUpdate", function(self)
-  local job = DL.job
-  if not job then self:Hide(); return end
-  local items = FI:Realm().items
-  local last = math.min(#job.ids, job.i + PER_FRAME)
-  local stopAt = FI:WorkUntil(6)
-  for n = job.i + 1, last do
-    -- at most ~6 ms of work per frame (less when other background work ran this frame)
-    if n > job.i + 10 and debugprofilestop() > stopAt then last = n - 1; break end
-    local id = job.ids[n]
-    local it = items[id]
-    local d = it and evaluate(id, it, job.now)
-    -- (finished here, inside the time limit: all at the end was one long frame)
-    if d then finish(d, job.now); job.raw[#job.raw + 1] = d end
-  end
-  job.i = last
-  if job.i >= #job.ids then
-    DL.last = { scan = job.scan, raw = job.raw, at = job.now }
-    DL.job = nil
-    self:Hide()
-    if job.onDone then job.onDone(job.raw) end
-    FI:Fire("FI_DEALS_READY")
-  end
-end)
-
--- Cached deals for the latest scan (nil while none have been found yet)
-function DL:Latest()
-  local realm = FI:Realm()
-  if self.last and self.last.scan == realm.lastScan then return self.last.raw end
 end
 
 -- ---------------------------------------------------------------------------
@@ -522,35 +471,36 @@ local function reveal(d)
   if cat and cat ~= d.cat then FI.settings.dealCategory = nil end
 end
 
-local function alert(raw)
-  if FI.settings.dealAlerts == false then return end
-  local threshold = FI.settings.dealAlertGold or 50000 -- 5g
-  local deals = DL:Filter(raw, DL.alertMargin)
-  local seen = DL.alerted or {}
-  local fresh, total = 0, 0
-  local top ---@type GT.Deal?
-  local now = {}
-  for _, d in ipairs(deals) do
-    now[d.id] = true
-    if not seen[d.id] then
-      fresh = fresh + 1
-      total = total + d.profit
-      if not top or d.profit > top.profit then top = d end
-    end
-  end
-  DL.alerted = now
-  -- Rare finds: one pop-up for the best new one, whatever the total
-  if FI.settings.rareAlerts ~= false then
-    local rareSeen = DL.rareAlerted or {}
-    local bestRare
-    local nowRare = {}
-    for _, d in ipairs(raw) do
-      if d.kind == "Rare" then
-        nowRare[d.id] = true
-        if not rareSeen[d.id] and (not bestRare or d.profit > bestRare.profit) then bestRare = d end
+-- Accumulate the popup at its own margin as each deal is found. The prior
+-- alert sets are replaced only when the search completes and alerts are on.
+local function countAlert(summary, d)
+  local units, profit = DL:At(d, DL.alertMargin)
+  if units then
+    summary.ids[d.id] = true
+    if not summary.state.alerted[d.id] then
+      summary.fresh = summary.fresh + 1
+      summary.total = summary.total + profit
+      if not summary.top or profit > summary.topProfit then
+        summary.top, summary.topProfit = d, profit
       end
     end
-    DL.rareAlerted = nowRare
+  end
+  if d.kind == "Rare" then
+    summary.rareIds[d.id] = true
+    if not summary.state.rareAlerted[d.id] and (not summary.rare or d.profit > summary.rare.profit) then
+      summary.rare = d
+    end
+  end
+end
+
+local function showAlert(summary)
+  if FI.settings.dealAlerts == false then return end
+  local threshold = FI.settings.dealAlertGold or 50000
+  local top, fresh, total = summary.top, summary.fresh, summary.total
+  summary.state.alerted = summary.ids
+  if FI.settings.rareAlerts ~= false then
+    summary.state.rareAlerted = summary.rareIds
+    local bestRare = summary.rare
     if bestRare then
       FI.Alerts:Toast(bestRare.id,
         ("Rare find: %s"):format(bestRare.name),
@@ -567,26 +517,92 @@ local function alert(raw)
   end
 end
 
--- After a scan (yours or a guildmate's), wait for things to settle, then search once.
--- Several guild scans arriving together cause one search, not several.
--- Pop-ups only come from your own scans: a guildmate's scan updates the Deals tab
--- quietly (/goon deals guildalerts on brings their pop-ups back).
-local ownScan = false
-FI:On("FI_SCAN_DONE", function(_, _, from)
-  if from == nil or FI.settings.guildDealAlerts then ownScan = true end
-  FI:Debounce("deals", 2, function()
-    local loud = ownScan
-    ownScan = false
-    DL:Run(loud and alert or nil)
+-- The same search spread over many frames, so a big AH never freezes the game.
+-- onDone(raw) runs when it's finished. A newer run replaces one still going.
+local runner = CreateFrame("Frame")
+runner:Hide()
+local queued
+function DL:Run(onDone, notify)
+  local realm = FI:Realm()
+  local now = time()
+  -- A settings refresh may replace a pending or active search for this scan.
+  -- Keep its alert until a completed search can actually publish it.
+  if queued and queued.realm == realm and queued.scan == realm.lastScan then notify = notify or queued.notify end
+  if self.job and self.job.realm == realm and self.job.scan == realm.lastScan then notify = notify or self.job.alert end
+  queued = nil
+  local market = searchMarket(realm, now)
+  self.job = { realm = realm, market = market, scan = realm.lastScan, ids = candidates(realm, now, self.maxAge),
+    i = 0, raw = {}, now = now, onDone = onDone }
+  if notify then self.job.alert = { state = market.state, ids = {}, rareIds = {}, fresh = 0, total = 0 } end
+  runner:Show()
+end
+function DL:Running() return self.job ~= nil or queued ~= nil end
+
+runner:SetScript("OnUpdate", function(self)
+  local job = DL.job
+  if not job then self:Hide(); return end
+  if job.realm ~= FI:Realm() or job.scan ~= job.realm.lastScan then
+    DL.job = nil
+    self:Hide()
+    return
+  end
+  -- Publish on the frame after the last evaluation so a toast has its own time.
+  if job.i >= #job.ids then
+    DL.last = { realm = job.realm, scan = job.scan, raw = job.raw, at = job.now }
+    DL.job = nil
+    self:Hide()
+    if job.alert then showAlert(job.alert) end
+    if job.onDone then job.onDone(job.raw) end
+    FI:Fire("FI_DEALS_READY")
+    return
+  end
+  local stopAt = FI:WorkUntil(2)
+  for n = job.i + 1, math.min(#job.ids, job.i + PER_FRAME) do
+    local id = job.ids[n]
+    local it = job.realm.items[id]
+    local d = it and evaluate(id, it, job.now, job.market)
+    if d then
+      finish(d, job.now)
+      job.raw[#job.raw + 1] = d
+      if job.alert then countAlert(job.alert, d) end
+    end
+    job.i = n
+    if debugprofilestop() >= stopAt then break end
+  end
+end)
+
+-- Cached deals for the latest scan (nil while none have been found yet)
+function DL:Latest()
+  local realm = FI:Realm()
+  if self.last and self.last.realm == realm and self.last.scan == realm.lastScan then return self.last.raw end
+end
+
+-- Coalesce requests for the selected market. A local scan can advance an
+-- already scheduled guild refresh to the next frame.
+local function schedule(delay, notify)
+  local realm = FI:Realm()
+  local due = GetTime() + delay
+  if queued and queued.realm == realm then
+    if queued.scan == realm.lastScan then notify = notify or queued.notify end
+    if queued.due <= due then
+      queued.scan, queued.notify = realm.lastScan, notify
+      return
+    end
+  end
+  local request = { realm = realm, scan = realm.lastScan, due = due, notify = notify }
+  queued = request
+  C_Timer.After(delay, function()
+    if queued ~= request then return end
+    queued = nil
+    if realm == FI:Realm() then DL:Run(nil, request.notify and realm.lastScan == request.scan) end
   end)
+end
+
+FI:On("FI_SCAN_DONE", function(_, _, from, market)
+  if market and FI:Market(market) ~= FI:Realm() then return end
+  -- Local results are ready now. Give a burst of guild updates time to settle.
+  schedule(from and 2 or 0, not from or FI.settings.guildDealAlerts)
 end)
 
--- Looking at the other market: its deals (quietly)
-FI:On("FI_MARKET_CHANGED", function()
-  FI:Debounce("deals", 0.2, function() DL:Run() end)
-end)
-
--- Found out an item can't be disenchanted (or can): search again without alerts
-FI:On("FI_DISENCHANT_LEARNED", function()
-  FI:Debounce("deals", 1, function() DL:Run() end)
-end)
+FI:On("FI_MARKET_CHANGED", function() schedule(0.2) end)
+FI:On("FI_DISENCHANT_LEARNED", function() schedule(1) end)

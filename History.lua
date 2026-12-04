@@ -815,25 +815,60 @@ end
 -- A "daily value" is the average market price of that day's scans. The latest scan
 -- is left out, so a cheap listing being judged can't drag its own yardstick down.
 -- ---------------------------------------------------------------------------
-local function dailyValues(it, now, days)
-  local h = it.h
-  if not h then return {} end
+-- Collect each day's observations once. For nested rolling windows the first
+-- calendar day can be partial, so also keep the observations after its cutoff.
+local function collectDays(it, since, fairSince, cutoffs)
   local byDay, order = {}, {}
+  local first, last, count = nil, nil, 0
+  local h = it.h or {}
   for i = 1, #h, STRIDE do
-    local t, m = h[i], h[i + 1]
-    if m > 0 and now - t <= days * DAY and t ~= it.seen and not H.Spike(h, i) then
-      local d = math.floor(t / DAY)
-      local e = byDay[d]
-      if not e then
-        e = { day = d, sum = 0, n = 0, low = m }
-        byDay[d] = e
-        order[#order + 1] = e
+    local t, price = h[i], h[i + 1]
+    if t >= since and price > 0 and t ~= it.seen then
+      -- FairValue's minimum coverage includes all priced observations.
+      if fairSince and t >= fairSince then
+        first, last, count = first or t, t, count + 1
       end
-      e.sum, e.n = e.sum + m, e.n + 1
-      if m < e.low then e.low = m end
+      if not H.Spike(h, i) then
+        local day = math.floor(t / DAY)
+        local e = byDay[day]
+        if not e then
+          e = { day = day, sum = 0, n = 0, low = price, first = i }
+          byDay[day], order[#order + 1] = e, e
+        end
+        e.sum, e.n = e.sum + price, e.n + 1
+        if price < e.low then e.low = price end
+        if cutoffs and cutoffs[day] and t >= cutoffs[day] then
+          local tail = e.tail
+          if not tail then tail = { day = day, sum = 0, n = 0, first = i }; e.tail = tail end
+          tail.sum, tail.n = tail.sum + price, tail.n + 1
+        end
+      end
     end
   end
-  for _, e in ipairs(order) do e.value = e.sum / e.n end
+  for _, e in ipairs(order) do
+    e.value = e.sum / e.n
+    if e.tail then e.tail.value = e.tail.sum / e.tail.n end
+  end
+  return order, count >= 3 and last - first >= 12 * 3600
+end
+
+local function pricedDays(all, firstDay)
+  local order = all
+  if firstDay then
+    order = {}
+    -- Imported noon prices can precede a morning scan in the saved array.
+    -- Keep the original observation order even for a partial first day.
+    local tail
+    for _, e in ipairs(all) do
+      if e.day == firstDay then
+        tail = e.tail
+      elseif e.day > firstDay then
+        if tail and tail.first < e.first then order[#order + 1], tail = tail, nil end
+        order[#order + 1] = e
+      end
+    end
+    if tail then order[#order + 1] = tail end
+  end
   -- a day 4x above (or a quarter of) the item's median day is left out: a run of troll
   -- listings (a new item listed only at 400,000g for its first days) isn't its price
   if #order >= 3 then
@@ -859,51 +894,25 @@ local function median(list)
   return (list[mid] + list[mid + 1]) / 2
 end
 
--- Market value (14 days, recent 3 days count triple). Needs at least 3 earlier
--- points spanning 12 hours; nil otherwise. (Called "fair value" on the Deals tab.)
----@param it GT.Item
----@param now integer
----@return number? copper
--- Its price lately: the median of its daily prices over the last `days` (3 by default)
-function H.RecentValue(it, now, days)
-  if not it or not it.h then return nil end
-  local list = dailyValues(it, now, days or 3)
+local function recentValue(list)
   if #list == 0 then return nil end
   local v = {}
   for i, e in ipairs(list) do v[i] = e.value end
   table.sort(v)
-  return v[math.floor((#v + 1) / 2)], #v -- (and how many days it's from)
+  return v[math.floor((#v + 1) / 2)], #v
 end
 
-function H.FairValue(it, now)
-  local h = it.h
-  if not h then return nil end
-  local first, last, points = nil, nil, 0
-  for i = 1, #h, STRIDE do
-    if h[i + 1] > 0 and now - h[i] <= 14 * DAY and h[i] ~= it.seen then
-      first = first or h[i]
-      last = h[i]
-      points = points + 1
-    end
-  end
-  if points < 3 or (last - first) < 12 * 3600 then return nil end
-  local today = math.floor(now / DAY)
+-- The last 3 calendar days count triple in the 14-day market value.
+local function weightedMarket(list, today)
   local sum, weight = 0, 0
-  for _, e in ipairs(dailyValues(it, now, 14)) do
+  for _, e in ipairs(list) do
     local w = (today - e.day <= 2) and 3 or 1
     sum, weight = sum + e.value * w, weight + w
   end
   return weight > 0 and sum / weight or nil
 end
 
--- Long-term picture for rare finds: the 60-day median of daily values, the item's
--- "cheapest typical" price (its 10th-percentile daily low: cheaper than 90% of its
--- days), how many separate days it was seen, and the 14-day market value for trend.
----@param it GT.Item
----@param now integer
----@return GT.LongTerm?
-function H.LongTerm(it, now)
-  local days = dailyValues(it, now, 60)
+local function longTerm(days, market)
   if #days == 0 then return nil end
   local values, lows = {}, {}
   for _, e in ipairs(days) do
@@ -912,12 +921,50 @@ function H.LongTerm(it, now)
   end
   table.sort(lows)
   local idx = math.max(1, math.floor(#lows * 0.10 + 0.5))
-  return {
-    historical = median(values),
-    typicalLow = lows[idx],
-    days = #days,
-    market = H.FairValue(it, now),
-  }
+  return { historical = median(values), typicalLow = lows[idx], days = #days, market = market }
+end
+
+-- The median daily price over the last `days` (3 by default).
+function H.RecentValue(it, now, days)
+  if not it or not it.h then return nil end
+  local all = collectDays(it, now - (days or 3) * DAY)
+  return recentValue(pricedDays(all))
+end
+
+function H.FairValue(it, now)
+  local since = now - 14 * DAY
+  local all, covered = collectDays(it, since, since)
+  if covered then return weightedMarket(pricedDays(all), math.floor(now / DAY)) end
+  return nil
+end
+
+-- The 60-day median, 10th-percentile daily low, and 14-day market value.
+-- Deal searches also need the 3-day and 1-day baselines. All four use the same
+-- scan history, but each window filters outliers against its own median.
+local function baselines(it, now, recent)
+  local since = now - 14 * DAY
+  local today = math.floor(now / DAY)
+  local cutoffs = { [today - 14] = since }
+  if recent then cutoffs[today - 3], cutoffs[today - 1] = now - 3 * DAY, now - DAY end
+  local all, covered = collectDays(it, now - 60 * DAY, since, cutoffs)
+  local market = covered and weightedMarket(pricedDays(all, today - 14), today) or nil
+  local lt = longTerm(pricedDays(all), market)
+  if not recent then return lt end
+  local r, days = recentValue(pricedDays(all, today - 3))
+  local lastDay = r and recentValue(pricedDays(all, today - 1))
+  if lastDay and lastDay < r then r = lastDay end
+  return lt, r, days
+end
+
+---@param it GT.Item
+---@param now integer
+---@return GT.LongTerm?
+function H.LongTerm(it, now)
+  return baselines(it, now, false)
+end
+
+function H.DealValues(it, now)
+  return baselines(it, now, true)
 end
 
 -- One-time repair (0.26.2): before, a day of Auctionator data newer than your last
