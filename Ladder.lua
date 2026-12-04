@@ -144,14 +144,32 @@ local function searchReady()
   return true
 end
 
--- The itemKey a gear search came back with. Refresh that book; never the commodity one.
+-- itemID -> true while RefreshItemSearchResults might still report an empty list.
+-- Declared up here: the refresh can fire the results event before it returns.
+local refreshAwait = {}
+
+-- The itemKey a gear search came back with. Refresh that book only while the game
+-- still has it; a dropped search is a new query. Never the commodity API.
 function L:LoadItem(id, now)
   local ca = CA()
   local key = self.live[id] and self.live[id].itemKey
   if not (ca and key) then return false end
+  local cached = true
+  if ca.HasSearchResults then
+    local ok, has = pcall(ca.HasSearchResults, key)
+    if ok then cached = has and true or false end
+  end
   local sent = false
-  if ca.RefreshItemSearchResults then sent = pcall(ca.RefreshItemSearchResults, key) end
-  if not sent and ca.SendSearchQuery then sent = pcall(ca.SendSearchQuery, key, {}, false) end
+  if cached and ca.RefreshItemSearchResults then
+    -- Set before the call: the empty update can fire inside the refresh.
+    refreshAwait[id] = true
+    sent = pcall(ca.RefreshItemSearchResults, key)
+    if not sent then refreshAwait[id] = nil end
+  end
+  if not sent and ca.SendSearchQuery then
+    refreshAwait[id] = nil
+    sent = pcall(ca.SendSearchQuery, key, {}, false)
+  end
   if sent then self.asked[id] = now end
   return sent
 end
@@ -205,6 +223,43 @@ local function copyKey(key)
   }
 end
 
+local function sameKey(a, b)
+  return a and b and a.itemID == b.itemID
+    and (a.itemLevel or 0) == (b.itemLevel or 0)
+    and (a.itemSuffix or 0) == (b.itemSuffix or 0)
+    and (a.battlePetSpeciesID or 0) == (b.battlePetSpeciesID or 0)
+end
+
+local function itemFull(itemKey)
+  local ca = CA()
+  if not (ca and ca.HasFullItemSearchResults) then return true end
+  local ok, full = pcall(ca.HasFullItemSearchResults, itemKey)
+  return ok and full == true
+end
+
+local function cacheGone(itemKey)
+  local ca = CA()
+  if not (ca and ca.HasSearchResults) then return false end
+  local ok, has = pcall(ca.HasSearchResults, itemKey)
+  return ok and not has
+end
+
+-- keep, again: an empty read that must not replace a book which still has rows,
+-- and whether that book should be fetched with SendSearchQuery.
+local function emptyKeepsBook(prev, key, fromRefresh)
+  if not sameKey(prev.itemKey, key) or not itemFull(key) then return true, false end
+  if fromRefresh or cacheGone(key) then return true, true end
+  return false, false
+end
+
+local function researchItem(id, key)
+  local ca = CA()
+  if not (ca and ca.SendSearchQuery and searchReady()) then return false end
+  local sent = pcall(ca.SendSearchQuery, key, {}, false)
+  if sent then L.asked[id] = GetTime() end
+  return sent
+end
+
 local function requestMoreItems(itemKey)
   if itemPages >= MAX_ITEM_PAGES or not FI.ahOpen then return end
   local ca = CA()
@@ -217,6 +272,10 @@ local function requestMoreItems(itemKey)
 end
 
 -- key is the event's itemKey. Results are stored under itemID, which is what the Chart looks up.
+-- A refresh often reports 0 rows (the cached search was cleared or dropped) before, or
+-- instead of, the listings that are still on the house. Keep that book and ask again
+-- with SendSearchQuery. A finished empty read that is not one of those refreshes is
+-- a market with nothing listed.
 local function itemResults(event, itemKey)
   if not FI.ahOpen then return end
   if event == "ITEM_SEARCH_RESULTS_UPDATED" then itemPages = 0 end
@@ -224,8 +283,22 @@ local function itemResults(event, itemKey)
   if not key then return end
   local levels, listed = L:ReadItem(key)
   if not levels then return end
-  L.live[key.itemID] = { t = GetTime(), levels = levels, listed = listed, itemKey = key }
-  FI:Fire("FI_LADDER", key.itemID)
+  local id = key.itemID
+  local prev = L.live[id]
+  local fromRefresh = refreshAwait[id] and true or false
+  if (listed or 0) == 0 and prev and (prev.listed or 0) > 0 then
+    local keep, again = emptyKeepsBook(prev, key, fromRefresh)
+    if keep then
+      if again then
+        refreshAwait[id] = nil
+        if not researchItem(id, prev.itemKey) then refreshAwait[id] = true end
+      end
+      return
+    end
+  end
+  refreshAwait[id] = nil
+  L.live[id] = { t = GetTime(), levels = levels, listed = listed, itemKey = key }
+  FI:Fire("FI_LADDER", id)
   requestMoreItems(key)
 end
 FI:On("ITEM_SEARCH_RESULTS_UPDATED", itemResults)
@@ -333,6 +406,7 @@ FI:On("FI_AH_CLOSED", function()
   L.order = nil
   wipe(L.live)
   wipe(L.asked)
+  for k in pairs(refreshAwait) do refreshAwait[k] = nil end
   FI:Fire("FI_LADDER", "closed")
 end)
 

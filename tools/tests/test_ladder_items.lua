@@ -14,7 +14,7 @@ function fi:Print(msg, ...)
   prints[#prints + 1] = msg
 end
 function fi:ItemName(id)
-  if id == 13040 then return "Heartseeker Crossbow" end
+  if id == 13040 then return "Heartseeking Crossbow" end
   if id == 2447 then return "Peacebloom" end
 end
 function fi:Item() return nil end
@@ -144,7 +144,7 @@ now = 45
 prints = {}
 ladder:Debug()
 assert(said("Item search: results yes, refresh yes, more yes."))
-assert(said("Heartseeker Crossbow: item listings, 3 listed, 45s old."))
+assert(said("Heartseeking Crossbow: item listings, 3 listed, 45s old."))
 fi.ChartTab.itemID = herb
 ladder:Debug()
 assert(said("Peacebloom: commodity listings, 4 listed, 45s old."))
@@ -152,6 +152,84 @@ fi.ChartTab.itemID = nil
 ladder:Debug()
 assert(said("No item on the Chart."))
 fi.ChartTab.itemID = gear
+
+-- The 30s refresh above armed a follow-up. An empty read that is not the whole book,
+-- or that belongs to some other itemKey, must leave the crossbow's rows in place.
+local book = ladder.live[gear]
+full = false
+gearRows = {}
+emit("ITEM_SEARCH_RESULTS_UPDATED", { itemID = gear, itemLevel = 56 })
+assert(ladder.live[gear] == book and book.listed == 3, "unfinished empty read cleared the crossbow")
+local numResults, fullResults = C_AuctionHouse.GetNumItemSearchResults, C_AuctionHouse.HasFullItemSearchResults
+C_AuctionHouse.GetNumItemSearchResults = function(key)
+  if (key.itemLevel or 0) ~= 56 then return 0 end
+  return numResults(key)
+end
+C_AuctionHouse.HasFullItemSearchResults = function(key)
+  if (key.itemLevel or 0) ~= 56 then return true end
+  return fullResults(key)
+end
+emit("ITEM_SEARCH_RESULTS_UPDATED", { itemID = gear, itemLevel = 0 })
+assert(ladder.live[gear] == book, "a different itemKey cleared the crossbow")
+C_AuctionHouse.GetNumItemSearchResults = numResults
+C_AuctionHouse.HasFullItemSearchResults = fullResults
+
+-- That refresh then reports a finished empty list. Keep the rows and ask with a real search.
+full = true
+local beforeQueries = #queries
+emit("ITEM_SEARCH_RESULTS_UPDATED", { itemID = gear, itemLevel = 56 })
+assert(ladder.live[gear] == book and book.listed == 3, "finished empty refresh stored 0 listings")
+assert(#queries == beforeQueries + 1 and queries[#queries].itemLevel == 56)
+
+-- The same thing, as it happens inside RefreshItemSearchResults, and the new search
+-- brings the rows back. A dropped cache skips the refresh and searches immediately.
+local crossbow = {
+  { buyoutAmount = 1000, quantity = 1, containsOwnerItem = true },
+  { buyoutAmount = 1000, quantity = 1, containsOwnerItem = false },
+  { buyoutAmount = 2500, quantity = 1, containsOwnerItem = false },
+}
+local function crossbowKey(key)
+  return { itemID = key.itemID, itemLevel = key.itemLevel or 0, itemSuffix = key.itemSuffix or 0,
+    battlePetSpeciesID = key.battlePetSpeciesID or 0 }
+end
+local function answer(key)
+  gearRows = crossbow
+  full = true
+  emit("ITEM_SEARCH_RESULTS_UPDATED", crossbowKey(key))
+end
+C_AuctionHouse.RefreshItemSearchResults = function(key)
+  itemRefreshes = itemRefreshes + 1
+  refreshedKey = key
+  gearRows = {}
+  full = true
+  emit("ITEM_SEARCH_RESULTS_UPDATED", crossbowKey(key))
+end
+C_AuctionHouse.SendSearchQuery = function(key)
+  queries[#queries + 1] = key
+  answer(key)
+end
+now = 75
+local refreshesBefore = itemRefreshes
+assert(ladder:Load(gear, true))
+local kept = ladder:Live(gear)
+assert(kept and kept.listed == 3 and kept.levels[1].price == 1000, "refresh replaced the crossbow with 0")
+assert(queries[#queries].itemLevel == 56 and itemRefreshes == refreshesBefore + 1)
+assert(not commodityRefreshes[gear])
+
+C_AuctionHouse.HasSearchResults = function() return false end
+C_AuctionHouse.RefreshItemSearchResults = function() error("refreshed a dropped item search") end
+now = 105
+refreshesBefore = itemRefreshes
+assert(ladder:Load(gear, true))
+assert(itemRefreshes == refreshesBefore and ladder:Live(gear).listed == 3, "dropped search refreshed")
+assert(queries[#queries].itemLevel == 56)
+C_AuctionHouse.HasSearchResults = nil
+C_AuctionHouse.RefreshItemSearchResults = function(key)
+  itemRefreshes = itemRefreshes + 1
+  refreshedKey = key
+end
+C_AuctionHouse.SendSearchQuery = function(key) queries[#queries + 1] = key end
+full = true
 
 -- A stack's buyout is the whole auction. A bid with no buyout is not a price level.
 gearRows = {
