@@ -1003,11 +1003,11 @@ function W.MoneyCell(r, right, column, size)
 end
 
 -- Mouse-wheel list. Builds `rowCount` rows; shows as many as fit the frame's height,
--- so a taller window shows more rows. update(row, index) fills a row.
-function W.List(parent, rowCount, rowHeight, makeRow, update)
+-- so a taller window shows more rows. onDemand builds expensive rows as they become visible.
+function W.List(parent, rowCount, rowHeight, makeRow, update, onDemand)
   local l = CreateFrame("Frame", nil, parent)
   l.rows, l.offset, l.count, l.visible = {}, 0, 0, rowCount
-  for i = 1, rowCount do
+  local function createRow(i)
     local r = makeRow(l, i)
     r:SetHeight(rowHeight)
     -- a stripe on every other row, under the row's own hover/selection, so the eye
@@ -1025,6 +1025,9 @@ function W.List(parent, rowCount, rowHeight, makeRow, update)
     r:SetPoint("RIGHT", l, "RIGHT")
     l.rows[i] = r
   end
+  if not onDemand then
+    for i = 1, rowCount do createRow(i) end
+  end
   function l:Fit()
     local h = self:GetHeight()
     if h and h > rowHeight then self.visible = math.max(1, math.min(rowCount, math.floor(h / rowHeight))) end
@@ -1035,13 +1038,26 @@ function W.List(parent, rowCount, rowHeight, makeRow, update)
     self.offset = math.max(0, math.min(self.offset, n - self.visible))
     self:Refresh()
   end
+  local function fillRow(r, idx)
+    r:Show()
+    r.zebra:SetShown(W.terminal or idx % 2 == 0)
+    W.RefillRow(r, update, idx)
+  end
+  local function growVisible(self)
+    local stopAt = FI:WorkUntil(2)
+    for i = #self.rows + 1, math.min(self.count, self.visible) do
+      createRow(i)
+      fillRow(self.rows[i], self.offset + i)
+      if debugprofilestop() >= stopAt then return end
+    end
+    self:SetScript("OnUpdate", nil)
+  end
   function l:Refresh()
+    if onDemand and #self.rows < math.min(self.count, self.visible) then self:SetScript("OnUpdate", growVisible) end
     for i, r in ipairs(self.rows) do
       local idx = self.offset + i
       if i <= self.visible and idx <= self.count then
-        r:Show()
-        r.zebra:SetShown(W.terminal or idx % 2 == 0)
-        W.RefillRow(r, update, idx)
+        fillRow(r, idx)
       else
         r:Hide()
       end
@@ -1167,7 +1183,9 @@ function W.List(parent, rowCount, rowHeight, makeRow, update)
     if y > top then l:ScrollTo(l.offset - l.visible) elseif y < bottom then l:ScrollTo(l.offset + l.visible) end
   end)
   bar:Hide()
-  l:SetScript("OnSizeChanged", function(self) self:Fit(); self:UpdateBar() end)
+  l:SetScript("OnSizeChanged", function(self)
+    if onDemand then self:SetCount(self.count) else self:Fit(); self:UpdateBar() end
+  end)
   return l
 end
 

@@ -369,9 +369,8 @@ function T:Build(parent)
   local holder = CreateFrame("Frame", nil, tbl)
   holder:SetPoint("TOPLEFT", 1, -31)
   holder:SetPoint("BOTTOMRIGHT", -1, 30)
-  self.list = W.List(holder, 30, 30, makeRow, updateRow)
+  self.list = W.List(holder, 30, 30, makeRow, updateRow, true)
   self.list:SetAllPoints(holder)
-  holder:SetScript("OnSizeChanged", function() T.list:SetCount(#(T.rows or {})) end)
 
   self.empty = W.Text(tbl, 12, C.soft)
   self.empty:SetPoint("TOPLEFT", 24, -56)
@@ -430,7 +429,23 @@ function T:Refresh()
     self.dungeonChip:SetWidth(self.dungeonChip.label:GetStringWidth() + 24)
   end
 
-  local all = L:Rows()
+  local realm = FI:Realm()
+  local all = L:RowsAsync()
+  if all then
+    self.displayRealm, self.displayRows = realm, all
+  elseif self.displayRealm == realm then
+    -- Filters and expand/collapse still work on the last rows while replacements load.
+    all = self.displayRows
+  end
+  if not all then
+    self.displayRealm, self.displayRows = nil, nil
+    self.rows, self.groups = {}, {}
+    self.list:SetCount(0)
+    self.empty:Hide()
+    self.collapseAll:Hide()
+    self.footer:SetText("Updating dungeon loot...")
+    return
+  end
   local rows = {}
   local kills, bosses = 0, {}
   for _, r in ipairs(all) do
@@ -441,7 +456,7 @@ function T:Refresh()
   end
 
   if dungeons then
-    for _, dg in ipairs(L:Dungeons()) do
+    for _, dg in ipairs(L:Dungeons(all)) do
       if matches(dg.name, q) then rows[#rows + 1] = dg end
     end
     W.SortRows(rows, self.dungeonSort.sort, self.dungeonSort.dir, DUNGEON_SORT[self.dungeonSort.sort])
@@ -518,7 +533,7 @@ function T:Refresh()
     for _, g in ipairs(self.groups or {}) do items = items + g.count end
     local pending = L.pendingItems or 0
     self.footer:SetText(("%s%d item%s in %d dungeon%s, lowest level first  ·  BoE and unbound drops  ·  %s boss kills counted")
-      :format(pending > 0 and ("Loading %d item%s  ·  "):format(pending, pending == 1 and "" or "s") or "",
+      :format(pending > 0 and ("Item details unavailable for %d item%s  ·  "):format(pending, pending == 1 and "" or "s") or "",
         items, items == 1 and "" or "s", #(self.groups or {}), #(self.groups or {}) == 1 and "" or "s", FI.Number(kills)))
     local anyOpen = false
     for _, g in ipairs(self.groups or {}) do if self:IsOpen(g) then anyOpen = true end end
@@ -528,5 +543,7 @@ function T:Refresh()
 end
 
 FI:On("FI_LOOT_CHANGED", function()
-  if T.frame and T.frame:IsVisible() then T:Refresh() end
+  if T.frame and T.frame:IsVisible() then
+    FI:Debounce("lootRefresh", 0, function() if T.frame:IsVisible() then T:Refresh() end end)
+  end
 end)

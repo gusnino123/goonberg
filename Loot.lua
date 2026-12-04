@@ -28,6 +28,10 @@ LT.sources = {}  -- every boss, rare spawn and chest: { key, name, instance, ite
 LT.trash = {}    -- dungeon trash tables: { instance, items, listed }
 LT.dungeonInfo = {} -- dungeon name -> { min, max, order } (level range, place in the list)
 
+local function invalidate()
+  LT.cache, LT.job, LT.missing = nil, nil, nil
+end
+
 function LT:IndexBundled()
   local data = FI.LootData
   if not data then return end
@@ -62,7 +66,7 @@ function LT:IndexBundled()
       self.trash[#self.trash + 1] = { instance = name, items = dg.trash[1], listed = listed }
     end
   end
-  self.cache = nil
+  invalidate()
 end
 
 local function db()
@@ -120,7 +124,7 @@ function LT:Record(guid, instance, bossKey, bossName, items, t)
     tr.k = tr.k + 1
     for _, id in ipairs(items) do tr.d[id] = (tr.d[id] or 0) + 1 end
   end
-  self.cache = nil
+  invalidate()
   FI:Debounce("lootChanged", 1, function() FI:Fire("FI_LOOT_CHANGED") end)
   return true
 end
@@ -253,7 +257,7 @@ function LT:ImportJournal()
   end)
   if ok and #journal.dungeons > 0 then
     d.journal = journal
-    self.cache = nil
+    invalidate()
     FI:Fire("FI_LOOT_CHANGED")
     return true
   end
@@ -266,10 +270,7 @@ end
 -- bindType: 0 none, 1 on pickup, 2 on equip, 3 on use, 4 quest
 local function itemInfo(id)
   local name, _, quality, _, reqLevel, _, _, _, equipLoc, _, vendor, classID, _, bindType = FI.GetItemInfo(id)
-  if not name then
-    FI:ItemName(id) -- asks the game to load it; FI_ITEM_LOADED refreshes the tab
-    return nil
-  end
+  if not name then return nil end
   return {
     name = name, quality = quality or 1, req = reqLevel or 0, equipLoc = equipLoc or "",
     vendor = vendor or 0, classID = classID, bind = bindType or 0,
@@ -291,28 +292,37 @@ local function bracket(req)
   return math.floor(req / 10) * 10 + 9
 end
 
-local function priceOf(id)
-  local it = FI:Item(id)
-  return it and it.mkt, it
+-- Yield only from the UI worker. Synchronous readers use the same calculation.
+local function checkpoint(job)
+  if job.stopAt and debugprofilestop() >= job.stopAt then coroutine.yield() end
 end
 
--- Rows: one per item and where it drops. Cached until loot or prices change.
-function LT:Rows()
-  local realm = FI:Realm()
-  if self.cache and self.cacheScan == realm.lastScan then return self.cache end
+local function buildRows(job)
   local d = db()
-  local rows, pending = {}, 0
+  local rows, pending, details = {}, 0, {}
   local function add(id, src)
-    local info = itemInfo(id)
-    if not info then pending = pending + 1; return end
+    checkpoint(job)
+    local info = details[id]
+    if info == nil then
+      info = itemInfo(id)
+      details[id] = info or false
+      if not info then
+        pending = pending + 1
+        job.missing[id] = true
+        FI:ItemName(id)
+      elseif sellable(info) then
+        local it = FI:Item(id, job.realm)
+        info.price, info.onAH = it and it.mkt, it and it.qty or 0
+      end
+    end
     if not sellable(info) then return end
-    local price, it = priceOf(id)
+    local price = info.price
     local r = {
       id = id, name = info.name, quality = info.quality, req = info.req, bind = info.bind,
       gear = isGear(info), bracket = isGear(info) and info.bind == 2 and bracket(info.req) or nil,
       boss = src.boss, instance = src.instance, trash = src.trash,
       kills = src.kills or 0, drops = src.drops or 0, price = price,
-      onAH = it and it.qty or 0, listedChance = src.listed, rareSpawn = src.rareSpawn, object = src.object,
+      onAH = info.onAH, listedChance = src.listed, rareSpawn = src.rareSpawn, object = src.object,
     }
     if r.trash and r.listedChance then
       r.chance = r.listedChance -- per trash mob
@@ -333,7 +343,10 @@ function LT:Rows()
   local guideItems = {}
   if d.journal then
     for _, inst in ipairs(d.journal.dungeons) do
-      for _, b in ipairs(inst.bosses) do guideItems[(b.name or ""):lower()] = b.items end
+      for _, b in ipairs(inst.bosses) do
+        checkpoint(job)
+        guideItems[(b.name or ""):lower()] = b.items
+      end
     end
   end
   -- kills recorded under another key for the same boss (0.18.0 keyed by encounter)
@@ -345,7 +358,7 @@ function LT:Rows()
       table.insert(byName[n], key)
     end
   end
-  for _, b in ipairs(self.sources) do
+  for _, b in ipairs(LT.sources) do
     local e = d.enc[b.key]
     local others = byName[b.name:lower()]
     if others and (#others > 1 or others[1] ~= b.key) then
@@ -378,7 +391,7 @@ function LT:Rows()
     end
   end
   local bundledTrash = {}
-  for _, t in ipairs(self.trash) do
+  for _, t in ipairs(LT.trash) do
     local rec = d.trash[t.instance]
     bundledTrash[t.instance] = {}
     for _, id in ipairs(t.items) do
@@ -398,6 +411,7 @@ function LT:Rows()
   if d.journal then
     for _, inst in ipairs(d.journal.dungeons) do
       for _, b in ipairs(inst.bosses) do
+        checkpoint(job)
         local e = d.enc[b.key]
         for _, id in ipairs(known["name:" .. (b.name or ""):lower()] and {} or b.items) do
           if not known[b.key .. ":" .. id] then
@@ -414,6 +428,7 @@ function LT:Rows()
   -- less over 20+ kills and 5g+, or any epic with an AH price.
   local byBracket = {}
   for _, r in ipairs(rows) do
+    checkpoint(job)
     if r.bracket and r.price then
       byBracket[r.bracket] = byBracket[r.bracket] or {}
       table.insert(byBracket[r.bracket], r.price)
@@ -426,18 +441,98 @@ function LT:Rows()
   end
   local FLOOR = { [19] = 50000, [29] = 100000, [39] = 150000, [49] = 250000 }
   for _, r in ipairs(rows) do
+    checkpoint(job)
     r.twink = r.bracket and r.price and (r.price >= FLOOR[r.bracket]
       or (#(byBracket[r.bracket] or {}) >= 4 and r.price >= math.max(10000, cut[r.bracket] or 0))) or false
     r.rare = (r.chance and (r.kills >= 20 or r.listedChance) and r.chance <= 0.05 and (r.price or 0) >= 50000)
       or (r.quality >= 4 and (r.price or 0) > 0) or false
   end
-  self.cache, self.cacheScan, self.pendingItems = rows, realm.lastScan, pending
+  return rows, pending
+end
+
+local function retryLoadedItems()
+  FI:Debounce("lootItems", 0.5, function()
+    local missing = LT.missing
+    if not missing then return end
+    for id, state in pairs(missing) do
+      if state == "received" then
+        -- The notification can precede usable item data. A lookup can itself
+        -- deliver another notification, so ignore it while checking this ID.
+        missing[id] = false
+        local cached = not (C_Item and C_Item.IsItemDataCachedByID) or C_Item.IsItemDataCachedByID(id)
+        local ready = cached and FI.GetItemInfo(id)
+        missing[id] = true
+        if ready then
+          invalidate()
+          FI:Fire("FI_LOOT_CHANGED")
+          return
+        end
+      end
+    end
+  end)
+end
+
+local function publish(job, rows, pending)
+  LT.cache, LT.cacheRealm, LT.cacheScan = rows, job.realm, job.scan
+  LT.pendingItems, LT.missing = pending, job.missing
+  if job.checkItems then retryLoadedItems() end
   return rows
 end
 
+local function cached(realm)
+  if LT.cacheRealm == realm and LT.cacheScan == realm.lastScan then return LT.cache end
+end
+
+function LT:Rows()
+  local realm = FI:Realm()
+  local rows = cached(realm)
+  if rows then return rows end
+  local job = { realm = realm, scan = realm.lastScan, missing = {} }
+  self.job = job
+  local ready, pending = buildRows(job)
+  if self.job ~= job then return ready end
+  self.job = nil
+  return publish(job, ready, pending)
+end
+
+local lootWorker = CreateFrame("Frame")
+lootWorker:Hide()
+function LT:RowsAsync()
+  local realm = FI:Realm()
+  local rows = cached(realm)
+  if rows then return rows end
+  local job = self.job
+  if not job or job.realm ~= realm or job.scan ~= realm.lastScan then
+    self.job = { realm = realm, scan = realm.lastScan, missing = {}, thread = coroutine.create(buildRows) }
+    lootWorker:Show()
+  end
+end
+
+lootWorker:SetScript("OnUpdate", function(frame)
+  local job = LT.job
+  if not job or job.realm ~= FI:Realm() or job.scan ~= job.realm.lastScan then
+    LT.job = nil
+    frame:Hide()
+    return
+  end
+  job.stopAt = FI:WorkUntil(3)
+  local ok, rows, pending = coroutine.resume(job.thread, job)
+  if not ok then
+    LT.job = nil
+    frame:Hide()
+    error(rows)
+  end
+  if rows and LT.job == job then
+    LT.job = nil
+    frame:Hide()
+    publish(job, rows, pending)
+    FI:Fire("FI_LOOT_CHANGED")
+  end
+end)
+
 -- Dungeons: gold a full clear is worth on average (sellable boss drops only)
-function LT:Dungeons()
-  local rows = self:Rows()
+function LT:Dungeons(rows)
+  rows = rows or self:Rows()
   local by = {}
   for _, r in ipairs(rows) do
     if r.instance then
@@ -465,11 +560,16 @@ function LT:Dungeons()
   return list
 end
 
-FI:On("FI_SCAN_DONE", function() LT.cache = nil end)
-FI:On("FI_DATA_MERGED", function() LT.cache = nil end)
-FI:On("FI_ITEM_LOADED", function()
-  if LT.pendingItems and LT.pendingItems > 0 then
-    LT.cache = nil
-    FI:Debounce("lootItems", 0.5, function() FI:Fire("FI_LOOT_CHANGED") end)
-  end
-end)
+FI:On("FI_SCAN_DONE", invalidate)
+FI:On("FI_DATA_MERGED", invalidate)
+FI:On("FI_MARKET_CHANGED", invalidate)
+
+local function itemLoaded(_, id, success)
+  local job = LT.job
+  local missing = job and job.missing or LT.missing
+  if success == false or not missing or missing[id] ~= true then return end
+  missing[id] = "received"
+  if job then job.checkItems = true else retryLoadedItems() end
+end
+FI:On("FI_ITEM_LOADED", itemLoaded)
+FI:On("GET_ITEM_INFO_RECEIVED", itemLoaded)
