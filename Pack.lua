@@ -230,22 +230,6 @@ local VIEW = { __index = function(v, k)
   return h
 end }
 
--- When your own data last knew how many were listed: the last scan that saw some, or
--- one since that saw none (older saves: a "none listed" point after it in the history)
-local function stockTime(it)
-  if not it then return 0 end
-  local seen = it.seen or 0
-  if (it.qty or 0) == 0 then
-    if it.goneAt then return math.max(seen, it.goneAt) end
-    local h = it.h or {}
-    for i = #h - 3, 1, -4 do
-      if h[i] <= seen then break end
-      if h[i + 1] == 0 and h[i + 2] == 0 then return h[i] end
-    end
-  end
-  return seen
-end
-
 local function build(realm, id, pk, s)
   local own = realm.items[id]
   local p, q, t = newest(pk, s)
@@ -260,7 +244,7 @@ local function build(realm, id, pk, s)
   -- How many are listed is judged on its own: a scan of yours that found it sold out
   -- is newer than the pack's last price, so "none listed" stands (it used to show the
   -- pack's older count). (No lowest listing from the pack: your scan's isn't current.)
-  if p and t > stockTime(own) then
+  if p and t > H.StockTime(own) then
     v.qty, v.min, v.cnt = q or 0, nil, nil
   end
   return setmetatable(v, VIEW)

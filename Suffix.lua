@@ -103,17 +103,15 @@ function SX.Read(acc, names, itemID, link, unit, count)
 end
 
 local function byPrice(a, b) return a[1] < b[1] end
--- Saves one scan's suffix listings. With markGone (a complete scan), suffixes that
--- weren't listed in it are marked as none listed now.
-function SX:Save(realm, acc, names, now, markGone)
-  if not next(acc) and not realm.sfx then return end
+-- Update and prune one item's variants so saving the book can span frames.
+function SX:SaveItem(realm, itemID, bySuffix, names, now, markGone)
   realm.sfx = realm.sfx or {}
+  local item = realm.sfx[itemID] or {}
   local H = FI.History
   local today = math.floor(now / DAY)
   local keepFrom = today - SX.KEEP_DAYS
-  for itemID, bySuffix in pairs(acc) do
-    local item = realm.sfx[itemID]
-    if not item then item = {}; realm.sfx[itemID] = item end
+  if bySuffix then
+    realm.sfx[itemID] = item
     for suffix, e in pairs(bySuffix) do
       local pairsList = {}
       for i = 1, #e, 2 do pairsList[#pairsList + 1] = { e[i], e[i + 1] } end
@@ -139,15 +137,13 @@ function SX:Save(realm, acc, names, now, markGone)
       end
     end
   end
-  -- suffixes not in this scan: none listed now
-  for itemID, item in pairs(realm.sfx) do
-    for suffix, v in pairs(item) do
-      if markGone and v.seen ~= now and (v.qty or 0) > 0 then
-        v.qty, v.d = 0, nil
-      end
-      -- a suffix not listed in KEEP_DAYS days goes
-      if not v.h or not v.h[#v.h - 1] or v.h[#v.h - 1] <= keepFrom then item[suffix] = nil end
+  -- Suffixes absent from a complete scan are no longer listed.
+  for suffix, v in pairs(item) do
+    if markGone and v.seen ~= now and (v.qty or 0) > 0 then
+      v.qty, v.d = 0, nil
     end
-    if not next(item) then realm.sfx[itemID] = nil end
+    -- a suffix not listed in KEEP_DAYS days goes
+    if not v.h or not v.h[#v.h - 1] or v.h[#v.h - 1] <= keepFrom then item[suffix] = nil end
   end
+  if not next(item) then realm.sfx[itemID] = nil end
 end

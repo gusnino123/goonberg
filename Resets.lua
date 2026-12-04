@@ -44,7 +44,8 @@ function RS.Consider(job, itemID, flat)
   -- its usual price, or its last 3 days' if lower: on a falling market the 14-day
   -- price lags, and a crash would look like a bargain
   local fair = FI.History.FairValue(it, job.now)
-  if not fair or fair <= 0 then return end
+  -- The 3-day price can only lower the buy threshold.
+  if not fair or fair <= 0 or flat[1] >= fair * RS.BUY_UNDER then return end
   local recent = FI.History.RecentValue(it, job.now, 3)
   if recent and recent < fair then fair = recent end
   local line = fair * RS.BUY_UNDER
@@ -88,7 +89,7 @@ function RS:Rows()
     local id, units, cost, relist = e[1], e[2], e[3], e[4]
     local it = FI:Item(id)
     -- only while these are still the listings: a newer scan of the item replaces them
-    if it and (it.seen or 0) <= r.t then
+    if it and FI.History.StockTime(realm.items[id]) <= r.t then
       local st = FI.History.Stats(it, now)
       local spd = st and st.soldPerDay
       local dep = FI.Auctions:DepositEach(id)

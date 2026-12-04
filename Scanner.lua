@@ -113,7 +113,7 @@ worker:Hide()
 
 local function stop(why)
   worker:Hide()
-  S.acc, S.fin = nil, nil
+  S.acc, S.soon, S.sacc, S.snames, S.fin = nil, nil, nil, nil, nil
   setState("idle")
   FI:Print("Scan stopped: %s. Try /goon scan again.", tostring(why))
 end
@@ -121,7 +121,7 @@ end
 -- Reading and saving a scan both work in slices of at most BUDGET_MS per frame. A
 -- big AH is tens of thousands of auctions and thousands of items: done in one go,
 -- that froze the game for a moment at the end of every scan.
-local BUDGET_MS = 8
+local BUDGET_MS = 4
 local clock = debugprofilestop
 
 -- After the last auction is read: one quick pass to learn what we have as listed and
@@ -133,10 +133,14 @@ local function startFinish()
   local market = S.market or FI.ahMarket or "home"
   local realm = FI:Market(market)
   local acc = S.acc
-  S.acc, S.soon = nil, nil
-  local job = { realm = realm, market = market, now = time(), lastScan = realm.lastScan, acc = acc,
+  local job = { realm = realm, market = market, now = S.snapshotTime, lastScan = realm.lastScan, acc = acc,
     sacc = S.sacc or {}, snames = S.snames or {}, soon = S.soon or {},
-    ids = {}, gone = {}, prev = {}, i = 0, auctions = 0, phase = "record", resets = {} }
+    ids = {}, gone = {}, prev = {}, candidates = {}, suffixIDs = {}, i = 0, auctions = 0, phase = "record", resets = {} }
+  S.acc, S.soon, S.sacc, S.snames = nil, nil, nil, nil
+  for id in pairs(job.sacc) do job.suffixIDs[#job.suffixIDs + 1] = id end
+  for id in pairs(realm.sfx or {}) do
+    if not job.sacc[id] then job.suffixIDs[#job.suffixIDs + 1] = id end
+  end
   local lately = 0 -- (saved data from before fullItems existed)
   for itemID, it in pairs(realm.items) do
     if it.seen and (it.qty or 0) > 0 then
@@ -156,6 +160,13 @@ local function byPrice(a, b) return sortList[a] < sortList[b] end
 local function recordItem(job, itemID)
   local e = job.acc[itemID]
   local k = #e / 2
+  local soon = job.soon[itemID]
+  job.acc[itemID], job.soon[itemID] = nil, nil
+  job.auctions = job.auctions + k
+  -- A guildmate may have seen this item listed or sold out since our snapshot.
+  local it = job.realm.items[itemID]
+  if H.StockTime(it) > job.now then return end
+
   local flat = e
   if k > 1 then
     local order = {}
@@ -172,12 +183,10 @@ local function recordItem(job, itemID)
   local qty = 0
   for i = 2, #flat, 2 do qty = qty + flat[i] end
   -- its price in the previous scan, for the Goonberg Index
-  local it = job.realm.items[itemID]
   if it and it.mkt and it.seen == job.lastScan then job.prev[itemID] = it.mkt end
   -- could it be bought out and relisted higher? (Resets.lua; judged on its history before this scan)
   FI.Resets.Consider(job, itemID, flat)
-  H.Record(job.realm, itemID, job.now, H.MarketPrice(flat, qty), flat[1], qty, k, H.Depth(flat, 10), job.soon[itemID])
-  job.auctions = job.auctions + k
+  H.Record(job.realm, itemID, job.now, H.MarketPrice(flat, qty), flat[1], qty, k, H.Depth(flat, 10), soon)
 end
 
 local function finishStep()
@@ -188,7 +197,7 @@ local function finishStep()
     while job.i < #job.ids do
       job.i = job.i + 1
       recordItem(job, job.ids[job.i])
-      if job.i % 25 == 0 and clock() > stopAt then return end
+      if clock() >= stopAt then return end
     end
     -- Items listed before and gone now: everything sold, expired or was cancelled.
     -- Skipped when this scan looks incomplete (far fewer items than the last full one),
@@ -199,6 +208,7 @@ local function finishStep()
       FI:Print("This scan only had %s of the %s items seen last time; items missing from it aren't counted as sold.",
         FI.Number(items), FI.Number(job.lastCount))
     end
+    job.acc, job.soon = nil, nil
     job.phase, job.i = "gone", 0
   end
   if job.phase == "gone" then
@@ -208,23 +218,39 @@ local function finishStep()
       H.RecordGone(realm, itemID, job.now)
       if job.i % 50 == 0 and clock() > stopAt then return end
     end
-    job.phase = "done"
-    return -- the index and what listens for the scan get a frame of their own
+    job.phase, job.i = "suffixes", 0
+  end
+  if job.phase == "suffixes" then
+    while job.i < #job.suffixIDs do
+      job.i = job.i + 1
+      local id = job.suffixIDs[job.i]
+      FI.Suffix:SaveItem(realm, id, job.sacc[id], job.snames, job.now, not job.cutOff)
+      job.sacc[id] = nil
+      if clock() >= stopAt then return end
+    end
+    job.sacc, job.snames = nil, nil
+    job.phase = "index"
+  end
+  if job.phase == "index" then
+    job.cursor = H.IndexCandidates(realm, job.prev, job.now, job.candidates, job.cursor, stopAt)
+    if job.cursor then return end
+    job.phase = "publish"
+    return
   end
 
   local now = job.now
-  -- each random suffix's own prices (Suffix.lua); a cut-off scan doesn't mark any gone
-  FI.Suffix:Save(realm, job.sacc, job.snames, now, not job.cutOff)
   if not job.cutOff then FI.Resets.Save(job) end
-  S.sacc, S.snames = nil, nil
-  realm.lastScan = now
+  -- A newer guild scan may have completed between slices.
+  if now > (realm.lastScan or 0) then
+    H.SaveIndex(realm, job.candidates, now)
+    realm.lastScan = now
+  end
   realm.scans = (realm.scans or 0) + 1
   -- (a cut-off scan barely lowers what the next one is measured against)
   realm.fullItems = job.cutOff and math.floor(job.lastCount * 0.9) or #job.ids
   realm.scanDays = realm.scanDays or {}
   realm.scanDays[math.floor(now / 86400)] = true
   FI.db.lastFullScan = (S.mode == "replicate") and now or FI.db.lastFullScan
-  H.UpdateIndex(realm, job.prev, now)
   H.cache = nil
   S.fin = nil
   worker:Hide()
@@ -259,7 +285,7 @@ local function step()
       e[#e + 1] = count
       -- units running out soon: { under 30 minutes, 30 minutes to 2 hours }
       local okT, band = pcall(leftOf, n + offset)
-      if okT and type(band) == "number" and band <= 1 then
+      if okT and (band == 0 or band == 1) then
         local x = soon[itemID]
         if not x then x = { 0, 0 }; soon[itemID] = x end
         x[band + 1] = x[band + 1] + count
@@ -292,6 +318,7 @@ local function begin(total, market)
   S.done = 0
   S.acc, S.soon = {}, {}
   S.sacc, S.snames = {}, {}
+  S.snapshotTime = time() -- the listing snapshot arrived before the sliced reads and writes
   S.market = market -- which auction house this scan belongs to
   setState("processing")
   if S.total == 0 then
@@ -354,7 +381,7 @@ FI:On("FI_AH_CLOSED", function()
   -- legacy API, which drops results on close (once read, it's saved regardless).
   if S.state == "processing" and S.mode == "legacy" and S.acc then
     worker:Hide()
-    S.acc, S.soon = nil, nil
+    S.acc, S.soon, S.sacc, S.snames = nil, nil, nil, nil
     setState("idle")
     FI:Print("Scan stopped because the Auction House closed.")
   end

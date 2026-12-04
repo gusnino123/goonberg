@@ -312,6 +312,22 @@ function H.Record(realm, itemID, now, mkt, minPrice, qty, listings, depth, soon)
   return it
 end
 
+-- When your own data last knew how many were listed: the last scan that saw some, or
+-- one since that saw none (older saves: a "none listed" point after it in the history)
+function H.StockTime(it)
+  if not it then return 0 end
+  local seen = it.seen or 0
+  if (it.qty or 0) == 0 then
+    if it.goneAt then return math.max(seen, it.goneAt) end
+    local h = it.h or {}
+    for i = #h - 3, 1, -4 do
+      if h[i] <= seen then break end
+      if h[i + 1] == 0 and h[i + 2] == 0 then return h[i] end
+    end
+  end
+  return seen
+end
+
 -- An item that isn't listed any more at time t, though we have it as listed. Returns true
 -- when that was news. What's newer than t stays.
 function H.RecordGone(realm, itemID, t)
@@ -527,11 +543,10 @@ local function sold7(h, now)
   return total
 end
 
-function H.UpdateIndex(realm, prevPrices, now)
-  local idx = realm.index
-  local last = idx[#idx] or 100
-  local cands = {}
-  for itemID, prev in pairs(prevPrices) do
+-- The local scanner owns prevPrices until publication, so its cursor stays valid
+-- across frames. Guild scan callers can collect the same candidates in one pass.
+function H.IndexCandidates(realm, prevPrices, now, cands, cursor, stopAt)
+  for itemID, prev in next, prevPrices, cursor do
     local it = realm.items[itemID]
     if it and it.seen == now and it.mkt and it.mkt > 0 and prev > 0 and (it.qty or 0) >= INDEX_MIN_QTY then
       local _, _, _, _, _, classID = FI.GetItemInfoInstant(itemID)
@@ -544,7 +559,13 @@ function H.UpdateIndex(realm, prevPrices, now)
         end
       end
     end
+    if stopAt and debugprofilestop() >= stopAt then return itemID end
   end
+end
+
+function H.SaveIndex(realm, cands, now)
+  local idx = realm.index
+  local last = idx[#idx] or 100
   table.sort(cands, function(a, b) return a.w > b.w end)
   local sw, sr = 0, 0
   for i = 1, math.min(H.INDEX_SIZE, #cands) do
@@ -561,6 +582,12 @@ function H.UpdateIndex(realm, prevPrices, now)
     realm.indexAdds = 0
   end
   return level
+end
+
+function H.UpdateIndex(realm, prevPrices, now)
+  local cands = {}
+  H.IndexCandidates(realm, prevPrices, now, cands)
+  return H.SaveIndex(realm, cands, now)
 end
 
 -- The index method changed: start every realm's index again from 100
