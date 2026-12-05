@@ -137,7 +137,7 @@ local function sections()
         function(on) st().deSalvager = on; FI.Disenchant:ForgetCache(); FI.Deals:Run() end },
     } },
     { "Flight Path Casino", {
-      { "Offer the casino on flight paths", "A small banner when you take a flight path: Play opens Goon Slots and Blackjack (play chips only, never gold). /goon casino opens it any time.\n\n/goon casino on|off",
+      { "Offer the casino on flight paths", "A small banner when you take a flight path: Play opens Goon Slots and Blackjack (play chips only, never gold). /goon casino opens it mid-flight too; it never opens on the ground.\n\n/goon casino on|off",
         onUnlessOff("casino"), plain("casino") },
       { "Casino sounds", "The reels, wins and the jackpot use the game's own sounds. Off: the casino is silent.",
         onUnlessOff("casinoSound"), plain("casinoSound"), true },

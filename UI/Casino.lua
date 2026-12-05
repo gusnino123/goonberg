@@ -1,7 +1,8 @@
 -- Goonberg Terminal: the Flight Path Casino's window. Opens when you take a flight path
 -- (Options or /goon casino off to stop that) and folds away when you land. A hand of
 -- blackjack still being played then (solo or at a table), or a goblin case still
--- turning, keeps it open until it's over. /goon casino opens it any time.
+-- turning, keeps it open until it's over. It only opens on a flight path: /goon casino
+-- opens it mid-flight too, never on the ground.
 ---@type string, GoonbergTerminal
 local _, FI = ...
 local W = FI.Widgets
@@ -16,10 +17,8 @@ local SEAT_W = 80 -- a table seat (5 across)
 local SEAT_H = 104
 local BTN_W = 76  -- the five buttons under a table (Deal/Bet, Hit, Stand, Double, Split)
 local LOBBY_ROWS = 6
-local REEL = 76
 local RED = { 0.85, 0.15, 0.15 }
 local INK = { 0.08, 0.08, 0.08 }
-local SUIT_NAME = { s = "Spades", h = "Hearts", d = "Diamonds", c = "Clubs" }
 
 -- Sounds: the game's own, at its volume; "Casino sounds" in Options mutes just these
 local function sound(name)
@@ -29,17 +28,8 @@ local function sound(name)
   local ok, willPlay, handle = pcall(PlaySound, id, "SFX")
   return ok and willPlay and handle or nil
 end
-local function stopSound(handle)
-  if handle and StopSound then pcall(StopSound, handle, 200) end
-end
 UI.sound = sound
 
--- a win's sound, by how big it is
-local function winSound(mult, jackpot)
-  if jackpot then sound("UI_LEGENDARY_LOOT_TOAST")
-  elseif mult >= 20 then sound("UI_EPICLOOT_TOAST")
-  elseif mult > 1 then sound("LOOT_WINDOW_COIN_SOUND") end
-end
 
 -- A spin's payout is added to your chips the moment you spin (so landing mid-spin
 -- can't lose it), but the balance shown holds it back until the reels stop: showing it
@@ -55,55 +45,242 @@ UI.ChipsText = chipsText
 -- ---------------------------------------------------------------------------
 -- Building
 -- ---------------------------------------------------------------------------
--- (small: the table's seats, 26 x 36)
+-- Cards: a rank and a small suit in the top corner (it stays in view when the next
+-- card overlaps), a big suit in the middle, and a patterned back. Textures\Casino is
+-- drawn by tools/textures/make_casino.py. (small: the table's seats, 26 x 36)
+local TEX = "Interface\\AddOns\\GoonbergTerminal\\Textures\\Casino\\"
+local function pip(f, size)
+  local t = f:CreateTexture(nil, "ARTWORK")
+  t:SetTexture(TEX .. "Suits")
+  t:SetSize(size, size)
+  return t
+end
+
 local function card(parent, small)
-  local f = W.Box(parent, { 0.95, 0.93, 0.88 }, { 0.3, 0.3, 0.3 }, 1, true)
-  f:SetSize(small and 26 or 40, small and 36 or 56)
-  f.rank = W.Text(f, small and 13 or 18, INK, false, "")
-  f.rank:SetPoint("CENTER", 0, small and 3 or 4)
-  f.suit = W.Text(f, small and 8 or 11, INK)
-  f.suit:SetPoint("BOTTOM", 0, small and 2 or 5)
-  -- the rank in the corner, for a card another one overlaps (split hands, seats)
-  f.corner = W.Text(f, 11, INK, false, "")
-  f.corner:SetPoint("TOPLEFT", 2, -1)
-  f.back = W.Tex(f, { 0.45, 0.08, 0.08 })
-  f.back:SetPoint("TOPLEFT", 3, -3)
-  f.back:SetPoint("BOTTOMRIGHT", -3, 3)
+  local f = W.Box(parent, { 0.97, 0.96, 0.92 }, { 0.25, 0.25, 0.25 }, 1, true)
+  f.w, f.h = small and 26 or 40, small and 36 or 56
+  f:SetSize(f.w, f.h)
+  f.rank = W.Text(f, small and 11 or 13, INK, false, "", true)
+  f.rank:SetPoint("TOPLEFT", small and 2 or 3, small and -2 or -3)
+  f.pipS = pip(f, small and 8 or 10)
+  f.pipS:SetPoint("TOP", f.rank, "BOTTOM", 0, -1)
+  f.pipL = pip(f, small and 13 or 22)
+  f.pipL:SetPoint("CENTER", f, "CENTER", small and 3 or 4, small and -6 or -6)
+  f.back = f:CreateTexture(nil, "OVERLAY")
+  f.back:SetTexture(TEX .. "CardBack")
+  f.back:SetPoint("TOPLEFT", 2, -2)
+  f.back:SetPoint("BOTTOMRIGHT", -2, 2)
   return f
 end
 
--- (corner: the next card covers this one's middle, so its rank shows in the corner too)
-local function setCard(f, c, hidden, corner)
-  f:Show()
-  if hidden then
-    f.back:Show(); f.rank:SetText(""); f.suit:SetText(""); f.corner:SetText("")
-    return
-  end
-  f.back:Hide()
+local function faceUp(f, c)
   local col = (c.s == 2 or c.s == 3) and RED or INK
-  local suit = CS.SUITS[c.s]
   f.rank:SetText(CS.RANKS[c.r])
   f.rank:SetTextColor(col[1], col[2], col[3])
-  f.corner:SetText(corner and CS.RANKS[c.r] or "")
-  f.corner:SetTextColor(col[1], col[2], col[3])
-  f.suit:SetText(SUIT_NAME[suit]:sub(1, 1))
-  f.suit:SetTextColor(col[1], col[2], col[3])
+  f.rank:Show()
+  local l = (c.s - 1) / 4
+  for _, t in ipairs({ f.pipS, f.pipL }) do
+    t:SetTexCoord(l, l + 0.25, 0, 1)
+    t:SetVertexColor(col[1], col[2], col[3])
+    t:Show()
+  end
+  f.back:Hide()
 end
 
--- some cards fanned left to right in `width`, overlapping when they must (each covered
--- card then shows its rank in the corner)
-local function fan(frames, cards, width, cardW, maxStep, top, left)
+local function faceDown(f)
+  f.rank:SetText("")
+  f.pipS:Hide(); f.pipL:Hide()
+  f.back:Show()
+end
+
+-- ---------------------------------------------------------------------------
+-- Dealing: a card comes out of the shoe (top right of the table) and slides to its
+-- place, one after another; the dealer's hidden card turns over, then the dealer's
+-- draws come slower, one by one. What's drawn is already decided (and paid): this only
+-- holds each card back until its turn. UI.revealUntil: when the last one is down.
+-- ---------------------------------------------------------------------------
+local DEAL_GAP, DEALER_GAP = 0.14, 0.5   -- between cards dealt; between the dealer's
+local DEAL_TIME, FLIP_TIME = 0.2, 0.22
+local moving = {}                         -- card frames still on their way
+
+function UI:Slot(gap)
+  local now = GetTime()
+  local t = math.max(now, self.dealAt or 0)
+  self.dealAt = t + gap
+  return t
+end
+
+-- the shoe's place, from a card's parent (nil before the window's laid out)
+local function shoeFrom(p)
+  local shoe = UI.shoe
+  if not shoe then return end
+  local sl, st, pl, pt = shoe:GetLeft(), shoe:GetTop(), p:GetLeft(), p:GetTop()
+  if not (sl and st and pl and pt) then return end
+  return sl - pl, st - pt
+end
+
+local function landed(f) return f.key and (not f.anim or (f.anim.kind == "flip" and f.anim.faced)) end
+
+---Card c at x, y in its parent (hidden: face down; c then only has to be the same table
+---while it stays down). A new card is dealt from the shoe (gap: how long after the one
+---before); one turning face up flips over. (Cards go by the table they are: a new hand's
+---are new ones, even the same rank and suit.)
+function UI:PutCard(f, c, hidden, x, y, gap)
+  local key = (hidden and "?" or "") .. tostring(c)
+  f.homeX, f.homeY = x, y
+  if f.key == key then
+    if not f.anim then f:ClearAllPoints(); f:SetPoint("TOPLEFT", x, y); f:Show() end
+    return
+  end
+  local turning = f.down and not hidden and f:IsShown()
+  f.key, f.down = key, hidden or nil
+  if not self.dealing then
+    -- (nothing to watch: straight there)
+    if hidden then faceDown(f) else faceUp(f, c) end
+    f.anim, moving[f] = nil, nil
+    f:SetWidth(f.w)
+    f:ClearAllPoints(); f:SetPoint("TOPLEFT", x, y); f:Show()
+    return
+  end
+  local t0 = self:Slot(gap or DEAL_GAP)
+  if turning then
+    f.anim = { kind = "flip", t0 = t0, c = c }
+    self.revealUntil = math.max(self.revealUntil or 0, t0 + FLIP_TIME)
+  else
+    if hidden then faceDown(f) else faceUp(f, c) end
+    f:SetWidth(f.w)
+    f.anim = { kind = "deal", t0 = t0 }
+    f:Hide()
+    self.revealUntil = math.max(self.revealUntil or 0, t0 + DEAL_TIME)
+  end
+  moving[f] = true
+end
+
+---A card frame with no card any more
+function UI:DropCard(f)
+  f.key, f.down, f.anim, moving[f] = nil, nil, nil, nil
+  f:SetWidth(f.w)
+  f:Hide()
+end
+
+-- the hand's over before the cards are down: wait for them
+function UI:Revealing() return GetTime() < (self.revealUntil or 0) end
+
+function UI:AfterReveal(fn)
+  C_Timer.After(0, function()
+    C_Timer.After(math.max(0, (UI.revealUntil or 0) - GetTime()), fn)
+  end)
+end
+
+function UI:AnimateCards()
+  if not next(moving) then return end
+  local now, down = GetTime(), false
+  for f in pairs(moving) do
+    local a = f.anim
+    if not a then
+      moving[f] = nil
+    elseif a.kind == "deal" then
+      if now >= a.t0 then
+        local u = math.min(1, (now - a.t0) / DEAL_TIME)
+        local e = 1 - (1 - u) ^ 3
+        local sx, sy = shoeFrom(f:GetParent())
+        if not sx then sx, sy, e = f.homeX, f.homeY, 1 end
+        f:ClearAllPoints()
+        f:SetPoint("TOPLEFT", sx + (f.homeX - sx) * e, sy + (f.homeY - sy) * e)
+        f:Show()
+        if u >= 1 then f.anim, moving[f], down = nil, nil, true end
+      end
+    else -- flip: narrows to nothing showing its back, opens out showing its face
+      local u = now >= a.t0 and math.min(1, (now - a.t0) / FLIP_TIME) or 0
+      local w = math.max(1, f.w * math.abs(1 - 2 * u))
+      if u >= 0.5 and not a.faced then
+        a.faced = true
+        faceUp(f, a.c)
+        down = true
+      end
+      if a.faced then f.rank:SetShown(u >= 1); f.pipS:SetShown(u >= 1); f.pipL:SetShown(u >= 1) end
+      f:SetWidth(w)
+      f:ClearAllPoints()
+      f:SetPoint("TOPLEFT", f.homeX + (f.w - w) / 2, f.homeY)
+      if u >= 1 then
+        f:SetWidth(f.w)
+        f.anim, moving[f] = nil, nil
+      end
+    end
+  end
+  if down then
+    sound("IG_MAINMENU_OPTION_CHECKBOX_ON")
+    self:Refresh()
+  end
+end
+
+-- the total of the cards that are down so far, and whether more are to come
+local function shownTotal(frames, cards)
+  local seen, more = {}, false
+  for i, c in ipairs(cards) do
+    local f = frames[i]
+    if f and landed(f) and not f.down then seen[#seen + 1] = c else more = true end
+  end
+  return CS.Total(seen), more, #seen
+end
+
+-- some cards fanned left to right in `width`, overlapping when they must
+local function fan(frames, cards, width, cardW, maxStep, top, left, gap)
   local n = math.min(#cards, #frames)
   local step = n > 1 and math.min(maxStep, (width - cardW) / (n - 1)) or 0
   for j, f in ipairs(frames) do
     if j <= n then
-      setCard(f, cards[j], false, j < n and step < cardW - 4)
-      f:ClearAllPoints()
-      f:SetPoint("TOPLEFT", left + (j - 1) * step, top)
+      UI:PutCard(f, cards[j], false, left + (j - 1) * step, top, gap)
+    elseif f.key then
+      UI:DropCard(f)
     else
       f:Hide()
     end
   end
+end
+
+-- ---------------------------------------------------------------------------
+-- Chips: a stack for what's riding on a hand, in the casino's colours
+-- ---------------------------------------------------------------------------
+local CHIP_COLOR = {
+  [500] = { 0.55, 0.25, 0.85 }, [100] = { 0.22, 0.22, 0.24 }, [50] = { 0.85, 0.18, 0.15 }, [10] = { 0.25, 0.55, 0.95 },
+}
+local CHIP_VALUES = { 500, 100, 50, 10 }
+local MAX_CHIPS = 8
+
+local function chipStack(parent, size)
+  local st = CreateFrame("Frame", nil, parent)
+  st:SetSize(size, size + MAX_CHIPS * 3)
+  st.chips = {}
+  for i = 1, MAX_CHIPS do
+    local c = st:CreateTexture(nil, "ARTWORK", nil, math.min(7, i - 1))
+    c:SetTexture(TEX .. "Chip")
+    c:SetSize(size, size)
+    c:SetPoint("BOTTOM", 0, (i - 1) * 3)
+    c:Hide()
+    st.chips[i] = c
+  end
+  st.text = W.Text(st, 11, C.text, true)
+  st.text:SetPoint("TOP", st, "BOTTOM", 0, -2)
+  return st
+end
+
+-- the biggest chips first, up to MAX_CHIPS of them
+local function setStack(st, amount)
+  local n = 0
+  local left = amount or 0
+  for _, v in ipairs(CHIP_VALUES) do
+    while left >= v and n < MAX_CHIPS do
+      n = n + 1
+      local col = CHIP_COLOR[v]
+      st.chips[n]:SetVertexColor(col[1], col[2], col[3])
+      st.chips[n]:Show()
+      left = left - v
+    end
+  end
+  for i = n + 1, MAX_CHIPS do st.chips[i]:Hide() end
+  st.text:SetText(n > 0 and FI.Number(amount) or "")
+  st:SetShown(n > 0)
 end
 
 local function rgb(hex)
@@ -114,9 +291,35 @@ local function cardRow(parent, n)
   local row = {}
   for i = 1, n do
     row[i] = card(parent)
+    row[i]:SetFrameLevel(parent:GetFrameLevel() + i)
     row[i]:Hide()
   end
   return row
+end
+
+-- the cloth under the cards, and the shoe they come out of
+local function feltUnder(parent)
+  local felt = W.Box(parent, { 0.05, 0.25, 0.13 }, { 0.55, 0.42, 0.18 }, 1, true)
+  felt:SetPoint("TOPLEFT", 6, 4)
+  felt:SetPoint("BOTTOMRIGHT", -6, 48)
+  felt:SetFrameLevel(math.max(0, parent:GetFrameLevel()))
+  local cloth = felt:CreateTexture(nil, "BACKGROUND", nil, 1)
+  cloth:SetTexture(TEX .. "Felt")
+  cloth:SetPoint("TOPLEFT", 1, -1)
+  cloth:SetPoint("BOTTOMRIGHT", -1, 1)
+  -- the shoe: a few card backs, cards come out of the top one
+  local shoe = CreateFrame("Frame", nil, felt)
+  shoe:SetSize(26, 36)
+  shoe:SetPoint("TOPRIGHT", felt, "TOPRIGHT", -98, -30)
+  for i = 3, 1, -1 do
+    local b = shoe:CreateTexture(nil, "ARTWORK", nil, 3 - i)
+    b:SetTexture(TEX .. "CardBack")
+    b:SetSize(26, 36)
+    b:SetPoint("TOPLEFT", (i - 1) * 2, -(i - 1) * 2)
+    b:SetVertexColor(1 - i * 0.12, 1 - i * 0.12, 1 - i * 0.12)
+  end
+  UI.shoe = shoe
+  return felt
 end
 
 function UI:Build()
@@ -182,49 +385,20 @@ function UI:Build()
     prev = btn
   end
 
-  -- Goon Slots
+  -- Goon Slots (UI/Slots.lua)
   local slots = CreateFrame("Frame", nil, f)
   slots:SetPoint("TOPLEFT", 0, -100)
   slots:SetPoint("BOTTOMRIGHT")
   self.slots = slots
-  self.reels = {}
-  for i = 1, 3 do
-    local box = W.Box(slots, C.panel, C.border, 1, true)
-    box:SetSize(REEL + 8, REEL + 8)
-    box:SetPoint("TOP", slots, "TOP", (i - 2) * (REEL + 20), -6)
-    local icon = box:CreateTexture(nil, "ARTWORK")
-    icon:SetPoint("TOPLEFT", 4, -4)
-    icon:SetPoint("BOTTOMRIGHT", -4, 4)
-    icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-    box.icon = icon
-    icon:SetTexture(FI:ItemIcon(CS.SYMBOLS[i].id))
-    self.reels[i] = box
-  end
-  self.slotResult = W.Text(slots, 14, C.text)
-  self.slotResult:SetPoint("TOP", slots, "TOP", 0, -(REEL + 24))
-  self.slotResult:SetJustifyH("CENTER")
-  local spin = W.Button(slots, "SPIN", 140, 30, "gold")
-  spin:SetPoint("TOP", self.slotResult, "BOTTOM", 0, -10)
-  spin:SetScript("OnClick", function() UI:Spin() end)
-  self.spinBtn = spin
-  local pays = W.Text(slots, 11, C.muted)
-  pays:SetPoint("BOTTOMLEFT", 14, 12)
-  pays:SetPoint("BOTTOMRIGHT", -14, 12)
-  pays:SetJustifyH("CENTER")
-  pays:SetWordWrap(true)
-  local parts = {}
-  for _, s in ipairs(CS.SYMBOLS) do parts[#parts + 1] = ("%s %dx"):format(s.name, s.three) end
-  pays:SetText("Three of a kind: " .. table.concat(parts, " · ") .. "\nTwo Black Lotus 10x · one Black Lotus: bet back")
-  self.slotSession = W.Text(slots, 11, C.soft)
-  self.slotSession:SetPoint("BOTTOMLEFT", pays, "TOPLEFT", 0, 6)
-  self.slotSession:SetPoint("BOTTOMRIGHT", pays, "TOPRIGHT", 0, 6)
-  self.slotSession:SetJustifyH("CENTER")
+  FI.SlotsUI:Build(slots)
+  self.slotSession = FI.SlotsUI.session
 
   -- Blackjack
   local bj = CreateFrame("Frame", nil, f)
   bj:SetPoint("TOPLEFT", 0, -100)
   bj:SetPoint("BOTTOMRIGHT")
   self.bjFrame = bj
+  self.felt = feltUnder(bj)
   local soloBtn = W.Button(bj, "Solo", 70, 22, "pill")
   soloBtn:SetPoint("TOPRIGHT", -84, 2)
   local tableBtn = W.Button(bj, "Table", 70, 22, "pill")
@@ -275,6 +449,10 @@ function UI:Build()
   end
   self.bjResult = W.Text(bj, 14, C.text)
   self.bjResult:SetPoint("TOPLEFT", 14, -168)
+  -- what's riding on it, to the right of your cards
+  self.betStack = chipStack(bj, 24)
+  self.betStack:SetPoint("BOTTOMRIGHT", bj, "TOPRIGHT", -30, -150)
+  self.betStack:Hide()
   local row = {}
   for _, a in ipairs({ "Deal", "Hit", "Stand", "Double", "Split" }) do
     local b = W.Button(bj, a, BTN_W, 28, a == "Deal" and "gold" or "ghost")
@@ -346,6 +524,11 @@ function UI:Build()
     col.total:SetPoint("BOTTOMLEFT", 4, 20)
     col.bet = W.Text(col, 10, C.muted, true)
     col.bet:SetPoint("BOTTOMRIGHT", -4, 21)
+    col.chip = col:CreateTexture(nil, "ARTWORK")
+    col.chip:SetTexture(TEX .. "Chip")
+    col.chip:SetSize(12, 12)
+    col.chip:SetPoint("RIGHT", col.bet, "LEFT", -2, 0)
+    col.chip:Hide()
     col.action = W.Text(col, 11, C.gold, false, nil, true)
     col.action:SetPoint("BOTTOMLEFT", 4, 5)
     col.action:SetPoint("BOTTOMRIGHT", -4, 5)
@@ -355,10 +538,18 @@ function UI:Build()
   end
   self.tStatus = W.Text(tv, 12, C.gold)
   self.tStatus:SetPoint("TOPLEFT", 14, -80 - SEAT_H - 8)
-  self.tStatus:SetPoint("RIGHT", tv, "RIGHT", -14, 0)
+  self.tStatus:SetPoint("RIGHT", tv, "RIGHT", -118, 0)
   self.tLog = W.Text(tv, 11, C.muted)
   self.tLog:SetPoint("TOPLEFT", 14, -80 - SEAT_H - 25)
-  self.tLog:SetPoint("RIGHT", tv, "RIGHT", -14, 0)
+  self.tLog:SetPoint("RIGHT", tv, "RIGHT", -118, 0)
+  -- reactions: shown on your seat for everyone at the table
+  self.tEmotes = {}
+  for i, word in ipairs(FI.CasinoTable.EMOTES) do
+    local b = W.Button(tv, word, 50, 20, "pill")
+    b:SetPoint("TOPRIGHT", tv, "TOPRIGHT", -14 - ((i - 1) % 2) * 54, -80 - SEAT_H - 6 - math.floor((i - 1) / 2) * 23)
+    b:SetScript("OnClick", function() if UI.table and UI.table:Emote(i) then sound("IG_CHAT_EMOTE_BUTTON") end end)
+    self.tEmotes[i] = b
+  end
   local trow = {}
   for _, a in ipairs({ "Bet", "Hit", "Stand", "Double", "Split" }) do
     local b = W.Button(tv, a, BTN_W, 28, a == "Bet" and "gold" or "ghost")
@@ -439,7 +630,6 @@ function UI:Build()
   -- the reels turn
   f:SetScript("OnUpdate", function(_, elapsed)
     UI:Animate(elapsed)
-    UI:FlashTick()
     UI.tickIn = (UI.tickIn or 0) - elapsed
     if UI.tickIn <= 0 then
       UI.tickIn = 0.5
@@ -625,82 +815,10 @@ UI.Session = session
 -- ---------------------------------------------------------------------------
 -- Playing
 -- ---------------------------------------------------------------------------
-function UI:Spin()
-  if self.spinning then return end
-  local reels, back, why = CS:Spin(self.bet)
-  if not reels then
-    self.slotResult:SetText("|cffff6060Not enough chips for that bet.|r")
-    return
-  end
-  self.spinning = { reels = reels, back = back, why = why, t = 0, stopped = 0, bet = self.bet }
-  self.pendingWin = back > 0 and back or nil
-  sound("UI_BONUS_LOOT_ROLL_START")
-  self.spinning.loop = sound("UI_BONUS_LOOT_ROLL_LOOP")
-  self:Flash(false)
-  self.slotResult:SetText("")
-  self:Refresh()
-end
-
+-- Goon Slots plays out in UI/Slots.lua
 function UI:Animate(elapsed)
-  local s = self.spinning
-  if not s then return end
-  s.t = s.t + elapsed
-  s.tick = (s.tick or 0) + elapsed
-  local flip = s.tick > 0.07
-  if flip then s.tick = 0 end
-  for i = 1, 3 do
-    local stopAt = 0.6 + 0.4 * (i - 1)
-    if s.t >= stopAt then
-      if s.stopped < i then
-        s.stopped = i
-        self.reels[i].icon:SetTexture(FI:ItemIcon(CS.SYMBOLS[s.reels[i]].id))
-        if i == 3 then stopSound(s.loop) end
-        sound("PUT_DOWN_SMALL_CHAIN")
-      end
-    elseif flip then
-      self.reels[i].icon:SetTexture(FI:ItemIcon(CS.SYMBOLS[math.random(#CS.SYMBOLS)].id))
-    end
-  end
-  if s.stopped == 3 then
-    self.spinning = nil
-    self.pendingWin = nil
-    if s.back > 0 then self:ShowGain(s.back) end
-    local ss = session()
-    ss.spins = ss.spins + 1
-    ss.net = ss.net + s.back - (s.bet or self.bet)
-    local mult = s.back / (s.bet or self.bet)
-    if s.back > (s.bet or self.bet) then
-      ss.streak = ss.streak + 1
-      ss.best = math.max(ss.best, s.back - (s.bet or self.bet))
-    elseif s.back < (s.bet or self.bet) then
-      ss.streak = 0
-    end
-    if s.back > 0 then
-      local jackpot = s.reels[1] == 1 and s.reels[2] == 1 and s.reels[3] == 1
-      self.slotResult:SetText(("|cff%s%s: +%s chips|r"):format(jackpot and FI.hex.gold:sub(3) or "66c761", jackpot and "JACKPOT! " .. s.why or s.why, FI.Number(s.back)))
-      winSound(mult, jackpot)
-      if jackpot then
-        self:Flash(true)
-        self:Celebrate("JACKPOT!", C.gold, ("+%s chips"):format(FI.Number(s.back)), 3)
-        self:CoinBurst(40)
-      elseif mult >= 20 then
-        self:Celebrate("HUGE WIN!", { 1, 0.5, 0 }, ("+%s chips"):format(FI.Number(s.back)))
-        self:CoinBurst(26)
-      elseif mult >= 5 then
-        self:Celebrate("BIG WIN!", C.up, ("+%s chips"):format(FI.Number(s.back)), 1.8)
-        self:CoinBurst(14)
-      end
-    else
-      -- two of a kind on the first reels, the third missed: so close
-      local r = s.reels
-      if r[1] == r[2] and r[3] ~= r[1] then
-        self.slotResult:SetText(("|cff9e998fSo close: two %s!|r"):format(CS.SYMBOLS[r[1]].name))
-      else
-        self.slotResult:SetText("|cff9e998fNo luck. Spin again?|r")
-      end
-    end
-    self:Refresh()
-  end
+  FI.SlotsUI:Animate(elapsed)
+  self:AnimateCards()
 end
 
 function UI:Act(what)
@@ -711,15 +829,24 @@ function UI:Act(what)
   elseif what == "Double" then CS:Double()
   elseif what == "Split" then CS:Split() end
   local bj = CS:Table()
+  self:Refresh()
   if bj.state == "done" and not bj.celebrated then
     bj.celebrated = true
-    UI:HandOver(bj.result, (bj.paid or 0) - bj.bet)
+    -- (the win shows in your chips when the dealer's cards are down)
+    self.pendingWin = (bj.paid or 0) > 0 and bj.paid or nil
+    local result, net = bj.result, (bj.paid or 0) - bj.bet
+    self:AfterReveal(function()
+      UI.pendingWin = nil
+      UI:HandOver(result, net)
+      UI:Refresh()
+    end)
   end
-  self:Refresh()
 end
 
 -- a blackjack hand settled (solo or at the table): sounds, a word, coins, the streak
 function UI:HandOver(result, net)
+  -- (the casino closed while the dealer's cards were coming down: that sitting's over)
+  if not (self.frame and self.frame:IsShown()) then return end
   local ss = session()
   ss.net = ss.net + net
   if net > 0 then
@@ -745,19 +872,6 @@ function UI:ShowGain(n)
   C_Timer.After(3.1, function() if UI.frame and UI.frame:IsShown() then UI.chips:SetText(chipsText()) end end)
 end
 
--- the jackpot: the reels' borders flash gold for a few seconds
-function UI:Flash(on)
-  self.flashUntil = on and (GetTime() + 4) or nil
-  for _, r in ipairs(self.reels or {}) do r:SetBackdropBorderColor(C.border[1], C.border[2], C.border[3], 1) end
-end
-function UI:FlashTick()
-  if not self.flashUntil then return end
-  local now = GetTime()
-  if now > self.flashUntil then return self:Flash(false) end
-  local lit = math.floor(now * 6) % 2 == 0
-  local c = lit and C.gold or C.border
-  for _, r in ipairs(self.reels) do r:SetBackdropBorderColor(c[1], c[2], c[3], 1) end
-end
 
 -- ---------------------------------------------------------------------------
 -- Drawing
@@ -769,7 +883,10 @@ function UI:DrawHands(bj)
   local hands, boxes = bj.hands, self.handBoxes
   local n = #hands
   if n <= 1 then
-    for _, hb in ipairs(boxes) do hb:Hide() end
+    for _, hb in ipairs(boxes) do
+      if hb:IsShown() then for _, f in ipairs(hb.cards) do UI:DropCard(f) end end
+      hb:Hide()
+    end
     return
   end
   local w = math.floor((WIDTH - 28 - (n - 1) * HAND_GAP) / n)
@@ -782,10 +899,10 @@ function UI:DrawHands(bj)
       hb:ClearAllPoints()
       hb:SetPoint("TOPLEFT", 14 + (i - 1) * (w + HAND_GAP), -82)
       fan(hb.cards, h.cards, w - 10, 40, 46, -18, 5)
-      local total = CS.Total(h.cards)
+      local total = shownTotal(hb.cards, h.cards)
       local active = playing and i == bj.hand
       local text, hex, edge
-      if done and h.paid then
+      if done and h.paid and not self:Revealing() then
         local net = h.paid - h.bet
         if net > 0 then text, hex = ("WIN +%s"):format(FI.Number(net)), "66c761"
         elseif net < 0 then text, hex = ("%s -%s"):format(total > 21 and "BUST" or "LOSE", FI.Number(-net)), "ff6060"
@@ -836,10 +953,12 @@ function UI:Refresh()
   self.modeBtns.Table:SetEnabled(bj.state ~= "play")
   self:RefreshTable()
   local gobSpin = FI.GoblinsUI.spin ~= nil
-  self.tabBtns.Slots:SetEnabled(bj.state ~= "play" and not gobSpin)
+  -- (the dealer's cards still coming down: the win shown in your chips waits on them)
+  local revealing = self:Revealing()
+  self.tabBtns.Slots:SetEnabled(bj.state ~= "play" and not gobSpin and not revealing)
   self.tabBtns.Blackjack:SetEnabled(not self.spinning and not gobSpin)
-  self.tabBtns.Goblins:SetEnabled(bj.state ~= "play" and not self.spinning)
-  self.spinBtn:SetEnabled(not self.spinning and CS:Chips() >= self.bet)
+  self.tabBtns.Goblins:SetEnabled(bj.state ~= "play" and not self.spinning and not revealing)
+  FI.SlotsUI:Refresh()
   local ss = session()
   local line = ""
   if ss.spins > 0 or ss.net ~= 0 then
@@ -851,30 +970,41 @@ function UI:Refresh()
   self.slotSession:SetText(line)
   self.bjSession:SetText(line)
 
-  -- the table
+  -- the table: your cards and the dealer's turn about, as they're dealt; once the hand's
+  -- played the dealer's come slower
+  self.dealing = self.solo:IsVisible()
   local playing = bj.state == "play"
-  for i, f in ipairs(self.dealerCards) do
-    local c = bj.dealer[i]
-    if c then setCard(f, c, playing and i == 2) else f:Hide() end
-  end
   local hands = bj.hands
   local one = #hands <= 1
   local h1 = hands[1]
-  for i, f in ipairs(self.playerCards) do
+  local dealerGap = bj.state == "done" and DEALER_GAP or DEAL_GAP
+  for i = 1, #self.playerCards do
     local c = one and h1 and h1.cards[i]
-    if c then setCard(f, c) else f:Hide() end
+    local f = self.playerCards[i]
+    if c then self:PutCard(f, c, false, 14 + (i - 1) * 46, -102)
+    elseif f.key then self:DropCard(f) else f:Hide() end
+    local d = bj.dealer[i]
+    f = self.dealerCards[i]
+    if d then self:PutCard(f, d, playing and i == 2, 14 + (i - 1) * 46, -20, dealerGap)
+    elseif f.key then self:DropCard(f) else f:Hide() end
   end
   self.playerLabel:SetShown(one)
   self:DrawHands(bj)
-  local shown = playing and { bj.dealer[1] } or bj.dealer
+  local revealing = self:Revealing()
   if h1 then
-    self.dealerLabel:SetText(("Dealer: %d%s"):format(CS.Total(shown), playing and " + ?" or ""))
-    self.playerLabel:SetText(("You: %d  ·  bet %s"):format(CS.Total(h1.cards), FI.Number(h1.bet)))
+    local dt, more = shownTotal(self.dealerCards, bj.dealer)
+    self.dealerLabel:SetText(("Dealer: %d%s"):format(dt, more and " + ?" or ""))
+    self.playerLabel:SetText(("You: %d"):format((shownTotal(self.playerCards, h1.cards))))
   else
     self.dealerLabel:SetText("Dealer")
     self.playerLabel:SetText("You")
   end
-  if bj.state == "done" then
+  local stake = 0
+  for _, h in ipairs(hands) do stake = stake + (h.bet or 0) end
+  setStack(self.betStack, (playing or bj.state == "done") and stake or 0)
+  if bj.state == "done" and revealing then
+    self.bjResult:SetText("|cffc8c8c8Dealer plays...|r")
+  elseif bj.state == "done" then
     local net = (bj.paid or 0) - bj.bet
     local col = net > 0 and "66c761" or net < 0 and "ff6060" or "c8c8c8"
     self.bjResult:SetText(("|cff%s%s%s|r"):format(col, bj.result,
@@ -885,11 +1015,12 @@ function UI:Refresh()
   else
     self.bjResult:SetText("Dealer stands on 17 · blackjack pays 3:2")
   end
-  self.bjBtns.Deal:SetEnabled(not playing and CS:Chips() >= self.bet)
-  self.bjBtns.Hit:SetEnabled(playing)
-  self.bjBtns.Stand:SetEnabled(playing)
-  self.bjBtns.Split:SetEnabled(CS:CanSplit())
-  self.bjBtns.Double:SetEnabled(CS:CanDouble())
+  -- (moves once your cards are down)
+  self.bjBtns.Deal:SetEnabled(not playing and not revealing and CS:Chips() >= self.bet)
+  self.bjBtns.Hit:SetEnabled(playing and not revealing)
+  self.bjBtns.Stand:SetEnabled(playing and not revealing)
+  self.bjBtns.Split:SetEnabled(CS:CanSplit() and not revealing)
+  self.bjBtns.Double:SetEnabled(CS:CanDouble() and not revealing)
 end
 
 -- ---------------------------------------------------------------------------
@@ -950,12 +1081,24 @@ local function flush()
   end
   pacer:SetShown(#outbox > 0)
 end
+-- Leaving waits for what's still to go out ("I got up", "table closed": dropping them
+-- left the others waiting for a timeout), for up to LEAVE_WAIT seconds
+local LEAVE_WAIT = 5
+local leaving -- (when to give up waiting)
+local function leaveNow()
+  leaving = nil
+  wipe(outbox)
+  if LeaveChannelByName then pcall(LeaveChannelByName, CHANNEL) end
+end
 local wait = 0
 pacer:SetScript("OnUpdate", function(_, e)
   wait = wait + e
   if wait < 0.1 then return end
   wait = 0
   flush()
+  if leaving then
+    if #outbox == 0 or GetTime() > leaving then leaveNow() else pacer:Show() end
+  end
 end)
 local function sendWith(prefix, text)
   outbox[#outbox + 1] = { prefix, text }
@@ -973,7 +1116,9 @@ function Channel.Join(who, prefix)
   if CI and CI.RegisterAddonMessagePrefix then pcall(CI.RegisterAddonMessagePrefix, prefix or PREFIX) end
   local first = next(users) == nil
   users[who] = true
-  if first then
+  if first and leaving then
+    leaving = nil -- (still in it: stay)
+  elseif first then
     -- (a temporary channel where the client has them; WoW Forever's own UI joins with
     -- JoinPermanentChannel, and the casino leaves it again when you get up)
     local join = _G.JoinTemporaryChannel or _G.JoinPermanentChannel
@@ -986,8 +1131,8 @@ function Channel.Leave(who)
   users[who] = nil
   flush()
   if next(users) == nil then
-    wipe(outbox)
-    if LeaveChannelByName then pcall(LeaveChannelByName, CHANNEL) end
+    if #outbox == 0 then leaveNow()
+    else leaving = GetTime() + LEAVE_WAIT; pacer:Show() end
   end
 end
 -- once the channel is joined (it takes a moment): fn() (gives up after 5 seconds)
@@ -1027,7 +1172,7 @@ end
 local function newTable()
   local t = FI.CasinoTable.New(myName(), send)
   t.onChange = function() UI:RefreshTable() end
-  t.onSettle = function(result, net) UI:HandOver(result, net) end
+  t.onSettle = function(result, net) UI:AfterReveal(function() UI:HandOver(result, net) end) end
   t.onGone = function(why)
     -- back to the lobby
     if UI.table == t then UI.table = nil end
@@ -1151,7 +1296,11 @@ function UI:DrawSeat(col, s, t, playing, done, left)
   local h = TB.Hand(s)
   local cards = h and h.cards or {}
   fan(col.cards, cards, SEAT_W - 8, 26, 28, -19, 4)
-  col.total:SetText(#cards > 0 and tostring(CS.Total(cards)) or "")
+  local total = shownTotal(col.cards, cards)
+  col.total:SetText(#cards > 0 and tostring(total) or "")
+  local cc = s.bet and CHIP_COLOR[s.bet]
+  if cc then col.chip:SetVertexColor(cc[1], cc[2], cc[3]) end
+  col.chip:SetShown(cc ~= nil)
   local staked = 0
   for _, x in ipairs(hands) do staked = staked + TB.Stake(s, x) end
   col.bet:SetText(s.bet and FI.Number(math.max(staked, s.bet)) or "")
@@ -1197,6 +1346,11 @@ function UI:DrawSeat(col, s, t, playing, done, left)
     text = "Waiting"
   elseif not s.bet and t.phase ~= "betting" then
     text = "Sitting out"
+  end
+  -- a reaction shows for a few seconds, over the rest
+  local em = s.emote
+  if em and t:Now() - em.at < TB.EMOTE_SECS then
+    text, hex = ('"%s"'):format(TB.EMOTES[em.n]), "ffffff"
   end
   -- a fresh move shows bright for a moment
   local fresh = h and h.actedAt and GetTime() - h.actedAt < 1.2 and not done and not turn
@@ -1276,15 +1430,23 @@ function UI:RefreshTable()
   local playing = t.phase == "play"
   -- the dealer: while hands are played only the first card shows, the second face down
   -- (the host's copy of the game holds both: it must not show them)
+  self.dealing = self.tableView:IsVisible()
   local shown, holeHidden = t:DealerShown()
+  local gap = t.phase == "done" and DEALER_GAP or DEAL_GAP
   for i, f in ipairs(self.tDealerCards) do
     local c = shown[i]
-    if c then setCard(f, c) elseif holeHidden and i == 2 then setCard(f, nil, true) else f:Hide() end
+    if c then self:PutCard(f, c, false, 14 + (i - 1) * 46, -20, gap)
+    elseif holeHidden and i == 2 then
+      -- (the host doesn't say what it is: one stand-in a round)
+      if not self.tHole or self.tHole.round ~= t.round then self.tHole = { round = t.round } end
+      self:PutCard(f, self.tHole, true, 14 + (i - 1) * 46, -20, gap)
+    elseif f.key then self:DropCard(f) else f:Hide() end
   end
-  self.tDealerLabel:SetText(#shown > 0 and ("Dealer: %d%s"):format(CS.Total(shown), holeHidden and " + ?" or "")
+  local dt, more = shownTotal(self.tDealerCards, shown)
+  self.tDealerLabel:SetText(#shown > 0 and ("Dealer: %d%s"):format(dt, (more or holeHidden) and " + ?" or "")
     or ("Dealer" .. (t.host and ("  ·  hosted by " .. (t.hosting and "you" or t.host)) or "")))
-  -- the seats
-  local done = t.phase == "done" and #t.dealer >= 2
+  -- the seats (how each did shows once the dealer's cards are down)
+  local done = t.phase == "done" and #t.dealer >= 2 and not self:Revealing()
   for i, col in ipairs(self.tSeats) do
     local s = t.seats[i]
     if s then self:DrawSeat(col, s, t, playing, done, left) else col:Hide() end
@@ -1317,6 +1479,7 @@ function UI:RefreshTable()
   self.tBtns.Stand:SetEnabled(myTurn)
   self.tBtns.Double:SetEnabled(t:CanDouble())
   self.tBtns.Split:SetEnabled(t:CanSplit())
+  for _, b in ipairs(self.tEmotes) do b:SetEnabled(mine ~= nil) end
   for _, b in ipairs(self.betBtns) do b:SetEnabled(t.phase ~= "play" and not (mine and mine.bet)) end
 end
 
@@ -1324,18 +1487,16 @@ function UI:Show(byFlight)
   self:Build()
   self.byFlight = byFlight or nil
   self.frame:Show()
+  FI.SlotsUI:Connect() -- (the shared jackpot)
   self:Refresh()
 end
 
 function UI:Hide()
   if not self.frame then return end
   FI.GoblinsUI:Closed()
-  if self.spinning then
-    -- landing mid-spin: the reels stop where they were going to (the chips are already paid)
-    stopSound(self.spinning.loop)
-    self.spinning = nil
-    self.pendingWin = nil
-  end
+  -- landing mid-spin: the reels just stop (everything the spin won is already paid)
+  FI.SlotsUI:Stop()
+  FI.SlotsUI:Disconnect()
   CS:Finish()
   if self.table or self.lobby then self:ExitTables(); self.mode = "Solo" end
   self.byFlight = nil
@@ -1357,6 +1518,9 @@ function UI:MidHand()
   local t = self.table
   if t and (t.mine or (t.hosting and t.phase == "play")) then return true end
   if FI.GoblinsUI and FI.GoblinsUI.spin then return true end
+  -- a goblin you're buying, still waiting for its seller's answer
+  local m = FI.GoblinsUI and FI.GoblinsUI.market
+  if m and m.Pending and m:Pending() then return true end
   return false
 end
 
@@ -1400,7 +1564,7 @@ function UI:Banner()
     local icon = b:CreateTexture(nil, "ARTWORK")
     icon:SetSize(28, 28)
     icon:SetPoint("LEFT", 9, 0)
-    icon:SetTexture(FI:ItemIcon(CS.SYMBOLS[1].id))
+    icon:SetTexture(FI.Slots.Icon(FI.Slots.LOTUS))
     icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
     b.icon = icon
     local title = W.Text(b, 13, C.gold)
@@ -1417,7 +1581,7 @@ function UI:Banner()
     b.play = play
     self.banner = b
   end
-  b.icon:SetTexture(FI:ItemIcon(CS.SYMBOLS[1].id))
+  b.icon:SetTexture(FI.Slots.Icon(FI.Slots.LOTUS))
   b.sub:SetText(("Slots & Blackjack · %s chips"):format(FI.Number(CS:Chips())))
   b:Show()
 end
@@ -1438,9 +1602,36 @@ function UI:Command(rest)
   rest = (rest or ""):lower()
   if rest == "on" or rest == "off" then
     FI.settings.casino = rest == "on"
-    return FI:Print("The Flight Path Casino %s.", rest == "on" and "is offered on flight paths again" or "won't be offered on flight paths (/goon casino still opens it)")
+    return FI:Print("The Flight Path Casino %s.", rest == "on" and "is offered on flight paths again" or "won't be offered on flight paths (/goon casino still opens it mid-flight)")
   end
-  if rest == "goblins" or rest == "goblins preview" or rest == "preview" then return FI.GoblinsUI:Preview() end
-  if self.frame and self.frame:IsShown() then return self:Hide() end
-  self:Show(false)
+  -- a developer's test build only: /goon casino test free|box|wild|jackpot spins the
+  -- slots until they show it (the bet is taken and paid as usual)
+  local force = rest:match("^test%s+(%a+)$")
+  if force and FI.devCasino then
+    if not FI.Slots.FORCE[force] then return FI:Print("Test spins: free, box, wild, jackpot.") end
+    if not (self.frame and self.frame:IsShown()) then self:Show(false) end
+    self.tab = "Slots"
+    self:Refresh()
+    return FI.SlotsUI:Press(force)
+  end
+  local goblins = rest == "goblins" or rest == "goblins preview" or rest == "preview"
+  if not goblins and self.frame and self.frame:IsShown() then return self:Hide() end
+  -- the Flight Path Casino is for flights only: on the ground it stays shut. (FI.devCasino
+  -- is never set by the addon itself: only a developer's local test install sets it, to
+  -- work on the casino without flying.)
+  local flying = onTaxi()
+  if not flying and not FI.devCasino then
+    return FI:Print("The Flight Path Casino only opens on a flight path. Take a flight, then press Play on the banner (or /goon casino).")
+  end
+  if goblins then
+    FI.GoblinsUI:Preview()
+  else
+    self:Show(flying)
+  end
+  if flying then
+    -- folds away when you land, like the banner's Play (the landing watcher may not be
+    -- running when the banner is turned off)
+    UI.flying = true
+    watcher:Show()
+  end
 end

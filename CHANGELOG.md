@@ -10,6 +10,28 @@
 - **P&L: 7D and 30D no longer go through the whole ledger on every redraw.**
 - **Ledger partner: sales made in person (player trades) are no longer shared**, as the README says: only Auction House purchases and sales are.
 - **Fixed: a Lua error from `/goon rare min 1..2` or `/goon deals alert 1.2.3`.** A bad number now shows the usage instead.
+- **Goblin cases can't be closed by one player any more.** A count of someone else's goblins now needs two players who agree, and a minter's own count is capped (200 the first time it's heard, then one more per case's worth of time), so one made-up message no longer sells out the cases for everyone. Counts saved before this start over and come back from the players online.
+- **Goblin counts are per character.** Your mint number counted every character on your account, which made each alt look like it had minted the others' goblins.
+- **A goblin you're buying isn't lost when you land or close the casino.** The market stays connected out of sight until the seller answers, and a seller's answer that comes after the wait still hands you the card (and takes the chips).
+- **Blackjack tables: your bet is the one you put down.** Your game settles your hand by your own bet, not the amount the host reports. A hand that's already bust stays lost if the host leaves before the dealer plays; live hands still get their chips back.
+- **The Flight Path Casino only opens on a flight path.** `/goon casino` (and `/goon goblins`) open it mid-flight, and it folds away when you land, however it was opened. On the ground it stays shut.
+- **Goon Slots is a 5-reel video slot.** Five reels, three rows and nine lines (your bet covers all nine), with reels that roll and stop one after another, the winning lines drawn across them and the winning symbols lit. New:
+  - **Goblin Wild** on reels 2-4 stands in for every symbol but Black Lotus.
+  - **Gold coins:** 3, 4 or 5 anywhere pay 2x, 5x or 20x the bet and start 8, 12 or 20 free spins with every win doubled (more coins add more spins). SKIP plays the rest at once.
+  - **Lockbox bonus:** a lockbox on reels 1, 3 and 5 opens nine lockboxes: pick three, each worth 2x to 25x the bet.
+  - **Wilds, coins and lockboxes stand out:** each sits on a coloured tile marked WILD, FREE or BONUS.
+  - **Goon Jackpot, shared:** 1% of every bet goes into one pot for everyone on your realm who has the casino open (it starts at 5,000 chips); five Black Lotus on a line wins all of it, and everyone's pot starts over. Pots meet over the casino channel when you open the casino. A player's own bets are their word; anyone else's share needs two players who agree, no share can grow faster than real bets could add, and a pot only starts over on its winner's word (or two players').
+  - **A pull handle** on the side of the machine: pull it down (click it) and the reels go when it hits the bottom. SPIN swings it too.
+  - **Big wins** count up, shower coins and shake the machine; STOP brings the reels to rest at once. Hover SPIN for the pay table.
+  - About 95% of chips come back from the reels over time, plus the 1% that goes to the jackpot (worked out exactly, and checked over 400,000 spins in `tools/tests/test_slots.lua`).
+- **Blackjack: a /reload or a disconnect mid-hand no longer loses the bet.** The solo hand is saved with your chips and is still there to finish.
+- **Blackjack tables move faster.** Sit down while betting's open and you're in that hand (no waiting out a round), and once everyone sitting has bet the cards come straight away instead of when the clock runs out.
+- **Blackjack tables free up seats.** A player who sits out 5 hands in a row (gone AFK, crashed, disconnected) gives the seat back, and is told so.
+- **Leaving a table always says so.** "Got up" and "table closed" used to be thrown away if the table was busy as you left, leaving the others waiting 30 seconds for it to time out.
+- **Blackjack looks like a card table.** Cards have real suit symbols and a patterned back, on green felt. They're dealt out of a shoe one after another, the dealer's hidden card flips over, and the dealer's draws come one by one before the result (and your winnings) show. Your bet sits by your cards as a stack of chips, and each seat shows a chip in the bet's colour.
+- **Reactions at the table:** GG, Nice!, Ouch! and Come on! show on your seat for everyone at the table for a few seconds.
+- **Opening a goblin case is a show.** A lockbox comes up glowing, shakes harder and harder as the lock clicks, and bursts open in a flash; then the reel appears and rolls (much smoother: it no longer reloads every goblin's model as each card goes by) between gold pointers, fading out at the ends; and your goblin rises out of it, bigger, turning on rays in its rarity's colour, as the reel goes. Between cases there's only the lockbox, glowing; click your goblin to bring it back.
+- **Sell a goblin to the house for 100 chips, at once.** "Sell now" on a card in your Collection, or "Sell" next to the goblin you just pulled. Rare and better ask you to click again first, since it can't be undone; a goblin you had listed comes off the Market for everyone.
 
 ## 0.64.0 - P&L, scan and ledger fixes, safer guild data
 

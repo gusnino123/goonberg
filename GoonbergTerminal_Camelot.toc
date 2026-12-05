@@ -26,6 +26,7 @@ Disenchant.lua
 Deals.lua
 Lab.lua
 Casino.lua
+Slots.lua
 CasinoTable.lua
 Goblins.lua
 Loot\Data.lua
@@ -56,6 +57,7 @@ UI\Resets.lua
 UI\Arbitrage.lua
 UI\Lab.lua
 UI\Casino.lua
+UI\Slots.lua
 UI\Goblins.lua
 UI\Loot.lua
 UI\Overview.lua

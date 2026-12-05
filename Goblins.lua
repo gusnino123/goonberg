@@ -12,6 +12,7 @@ local GB = {}
 FI.Goblins = GB
 
 GB.CASE_PRICE = 2000       -- Goon Chips (cases, the market and admin grants all use chips)
+GB.QUICK_SELL = 100        -- chips the house gives for any goblin, at once (no buyer needed)
 -- Admin characters (WoW stamps every addon message with the sender's real name, so
 -- these can't be faked): they can give themselves and others Goon Chips for testing.
 GB.ADMINS = { ["yoit"] = true }
@@ -116,10 +117,34 @@ local function me() return baseName(UnitName and UnitName("player") or "Me") end
 
 -- A mint ID: who minted it, their running count, and a random tag. Unique enough that
 -- the market can tell any two cards apart.
+-- The running count in a mint ID is this character's own on this market (d.mintedBy):
+-- the realm's supply adds up each minter's highest count, so an account-wide count
+-- (0.64 and before) made every alt look like it had minted its alts' goblins too. A
+-- character's count starts at the highest of its own mints it still has.
+local function myCountKey() return me() .. "@" .. (FI.realmKey or "?") end
+local function myCount()
+  local d = data()
+  d.mintedBy = d.mintedBy or {}
+  local k = myCountKey()
+  if not d.mintedBy[k] then
+    local top, mine = 0, me():lower()
+    for _, c in ipairs(d.goblins) do
+      local who, n = tostring(c.m or ""):match("^(.-)%-(%d+)%-%x+$")
+      if who and who:lower() == mine and tonumber(n) > top then top = tonumber(n) end
+    end
+    -- (or what the market already knows this character minted, if higher)
+    local said = (d.supply and d.supply[FI.realmKey or "?"] or {})[me()]
+    if type(said) == "number" and said > top then top = said end
+    d.mintedBy[k] = top
+  end
+  return d.mintedBy[k]
+end
 local function newMint()
   local d = data()
-  d.minted = d.minted + 1
-  return ("%s-%d-%04x"):format(me(), d.minted, math.random(0, 65535))
+  d.minted = d.minted + 1 -- (all characters: kept for the stats)
+  local n = myCount() + 1
+  d.mintedBy[myCountKey()] = n
+  return ("%s-%d-%04x"):format(me(), n, math.random(0, 65535))
 end
 -- (WoW Forever names can have two parts, "Lou Bert": a space is fine, the separators aren't)
 GB.ValidMint = function(m)
@@ -133,14 +158,42 @@ end
 -- guarantee: two players minting at once, or one who's never online with others, can
 -- go a little over.
 -- ---------------------------------------------------------------------------
+--
+-- Counts are only believed from the minter themself (their mint IDs, their own report)
+-- or from two players who agree: anyone on the channel can send "MK", and one made-up
+-- "MK:x=10000" used to close the cases for everyone for good. What others report about
+-- a third player is kept apart (d.heard) and counts at the second-highest report.
+-- ---------------------------------------------------------------------------
+GB.MAX_HEARD = 500         -- minters we keep others' reports about, per market
+GB.MAX_REPORTERS = 8       -- reports kept per minter
+-- A minter's own word is capped too: the first time we hear it, at most MINT_FIRST;
+-- after that it can only grow a case every CASE_SECS (a case takes about 7 seconds to
+-- open). One player saying "I've minted 10,000" no longer closes the cases for everyone.
+GB.MINT_FIRST = 200
+GB.CASE_SECS = 5
 local function supplyTable()
   local d = data()
   d.supply = d.supply or {}
   local key = FI.realmKey or "?"
   d.supply[key] = d.supply[key] or {}
+  -- 0.64 and before mixed everyone's reports into this table, made-up ones too: it
+  -- starts over (the counts come back from the minters and the reports)
+  d.supplyV = d.supplyV or {}
+  if not d.supplyV[key] then
+    d.supplyV[key] = 2
+    d.supply[key] = {}
+  end
   return d.supply[key]
 end
 GB.SupplyTable = supplyTable
+local function heardTable()
+  supplyTable()
+  local d = data()
+  local key = FI.realmKey or "?"
+  d.heard = d.heard or {}
+  d.heard[key] = d.heard[key] or {}
+  return d.heard[key]
+end
 
 local function parseMint(m)
   if not GB.ValidMint(m) then return nil end
@@ -149,14 +202,68 @@ local function parseMint(m)
 end
 GB.ParseMint = parseMint
 
----Note a minter's count (from a mint ID or another player's report). true if it rose.
+-- (a character's name: no spaces, so "Mal X" can't stand for another Mal)
+local function validMinter(who, n)
+  if type(who) ~= "string" or #who < 2 or #who > 30 or who:find("[:,=%s]") then return false end
+  return type(n) == "number" and n >= 1 and n <= GB.SUPPLY and n == math.floor(n)
+end
+
+local agreed = CS.Agreed
+
+-- when we last believed each minter's own word, this session: who -> { count, time }
+local seen = {}
+
+---Note a minter's own count (from their mint ID, or their own report). true if it rose.
 function GB:NoteMinter(who, n)
-  if type(who) ~= "string" or #who < 2 or #who > 30 or who:find("[:,=]") or who:match("^%s") or who:match("%s$") then return false end
-  if type(n) ~= "number" or n < 1 or n > self.SUPPLY or n ~= math.floor(n) then return false end
+  if not validMinter(who, n) then return false end
   local t = supplyTable()
-  if (t[who] or 0) >= n then return false end
+  local have = t[who] or 0
+  if have >= n then return false end
+  if who ~= me() then
+    local now = GetTime and GetTime() or time()
+    local last = seen[who]
+    local most = last and (last[1] + math.floor((now - last[2]) / self.CASE_SECS) + 1)
+      or math.max(have, self.MINT_FIRST)
+    n = math.min(n, most)
+    if have >= n then return false end
+    seen[who] = { n, now }
+  end
   t[who] = n
   return true
+end
+
+---Note what `reporter` says about another player's count. true if the supply rose.
+function GB:NoteHeard(who, n, reporter)
+  if not validMinter(who, n) or type(reporter) ~= "string" or reporter == "" then return false end
+  local h = heardTable()
+  local r = h[who]
+  if not r then
+    local count = 0
+    for _ in pairs(h) do count = count + 1 end
+    if count >= self.MAX_HEARD then return false end
+    r = {}
+    h[who] = r
+  end
+  if (r[reporter] or 0) >= n then return false end
+  if not r[reporter] then
+    local count = 0
+    for _ in pairs(r) do count = count + 1 end
+    if count >= self.MAX_REPORTERS then return false end
+  end
+  local before = agreed(r) or 0
+  r[reporter] = n
+  return (agreed(r) or 0) > before and (agreed(r) or 0) > (supplyTable()[who] or 0)
+end
+
+---Each minter's best known count: their own word, or two reports that agree.
+function GB:Counts()
+  local out = {}
+  for who, n in pairs(supplyTable()) do out[who] = n end
+  for who, r in pairs(heardTable()) do
+    local n = agreed(r)
+    if n and n > (out[who] or 0) then out[who] = n end
+  end
+  return out
 end
 function GB:NoteMint(m)
   local who, n = parseMint(m)
@@ -166,7 +273,7 @@ end
 
 function GB:Supply()
   local total = 0
-  for _, n in pairs(supplyTable()) do total = total + n end
+  for _, n in pairs(self:Counts()) do total = total + n end
   return total
 end
 function GB:SoldOut() return self:Supply() >= self.SUPPLY end
@@ -198,6 +305,20 @@ end
 function GB:Remove(mint)
   local _, i = self:Owned(mint)
   if i then return table.remove(data().goblins, i) end
+end
+
+---Sell a goblin to the house for QUICK_SELL chips, now. It's gone for good (its mint
+---still counts towards the supply). Returns the goblin, and whether it was listed on the
+---market (the window then tells the others it's off: GM:Unlisted). nil if not yours.
+function GB:QuickSell(mint)
+  local c = self:Owned(mint)
+  if not c then return nil end
+  local listed = GB.Market.Mine()[mint] ~= nil
+  -- (off the market first: a buyer's message coming after finds nothing to buy)
+  GB.Market.Mine()[mint] = nil
+  self:Remove(mint)
+  self:AddPoints(self.QUICK_SELL)
+  return c, listed
 end
 
 -- One draw: a rarity by the odds, then a goblin of that rarity
@@ -273,6 +394,7 @@ GB.Market = GM
 GM.MAX_PRICE = 1000000
 GM.MAX_LISTINGS = 20       -- per seller
 GM.HOLD_SECS = 20          -- a buy not answered by then gives the chips back
+GM.LATE_SECS = 600         -- ...but a seller's answer that comes later still hands the card over
 GM.SPAM = 40               -- messages from one player in 10 seconds
 
 local function short(n) return baseName(n) end
@@ -286,6 +408,7 @@ function GM.New(myName, send, clock)
   m.me, m.send, m.clock = short(myName), send, clock or GetTime
   m.listings = {}  -- others': [mint] = { mint, card, price, seller, seen }
   m.holds = {}     -- my pending buys: [nonce] = { mint, price, seller, card, at }
+  m.late = {}      -- buys given up on (chips back), in case the seller's answer still comes
   m.counts = {}
   return m
 end
@@ -305,7 +428,7 @@ GM.Mine = function() return myListings() end
 local function supplyMessages()
   local out, cur = {}, "MK:"
   local list = {}
-  for who, n in pairs(supplyTable()) do list[#list + 1] = who .. "=" .. n end
+  for who, n in pairs(GB:Counts()) do list[#list + 1] = who .. "=" .. n end
   table.sort(list)
   for _, e in ipairs(list) do
     if #cur + #e + 1 > 240 then out[#out + 1] = cur; cur = "MK:" end
@@ -321,13 +444,19 @@ function GM:Open()
   self.send("LQ")
   self.send("MQ")
   -- (and our own count, in case nobody answers)
-  local d = data()
-  if d.minted > 0 then self.send(("MK:%s=%d"):format(me(), d.minted)) end
+  local n = myCount()
+  if n > 0 then
+    GB:NoteMinter(me(), n)
+    self.send(("MK:%s=%d"):format(me(), n))
+  end
   for mint, price in pairs(myListings()) do
     local c = GB:Owned(mint)
     if c then self.send(("LS:%s:%d:%d"):format(mint, c.g, price)) else myListings()[mint] = nil end
   end
 end
+
+---A buy of yours is still waiting for its seller's answer
+function GM:Pending() return next(self.holds) ~= nil end
 
 function GM:Close()
   self.open = false
@@ -347,6 +476,12 @@ function GM:List(mint, price)
   self.send(("LS:%s:%d:%d"):format(mint, c.g, price))
   changed(self)
   return true
+end
+
+---A goblin of yours that's gone off the market some other way (sold to the house)
+function GM:Unlisted(mint)
+  self.send("LC:" .. mint)
+  changed(self)
 end
 
 function GM:Unlist(mint)
@@ -391,9 +526,14 @@ function GM:Tick()
   for nonce, h in pairs(self.holds) do
     if now - h.at > GM.HOLD_SECS then
       self.holds[nonce] = nil
+      h.gaveUp = now
+      self.late[nonce] = h
       GB:AddPoints(h.price)
       changed(self, "No answer from " .. h.seller .. ": your chips came back.")
     end
+  end
+  for nonce, h in pairs(self.late) do
+    if now - h.gaveUp > GM.LATE_SECS then self.late[nonce] = nil end
   end
   -- listings from sellers not heard from in 30 minutes are dropped (they've gone)
   for mint, l in pairs(self.listings) do
@@ -444,7 +584,11 @@ function GM:OnMessage(from, text)
     for who, cnt in (rest or ""):gmatch("([^,=]+)=(%d+)") do
       n = n + 1
       if n > 40 then break end
-      if GB:NoteMinter(who, tonumber(cnt)) then rose = true end
+      -- their own count is their word; anyone else's needs a second report to count
+      local up
+      if baseName(who):lower() == from:lower() then up = GB:NoteMinter(who, tonumber(cnt))
+      else up = GB:NoteHeard(who, tonumber(cnt), from) end
+      if up then rose = true end
     end
     if rose then changed(self) end
     return
@@ -476,7 +620,10 @@ function GM:OnMessage(from, text)
     if l and l.seller ~= from then return end -- (someone else claiming a listed card)
     if not l and n >= GM.MAX_LISTINGS then return end
     self.listings[mint] = { mint = mint, card = card, price = price, seller = from, seen = now }
-    GB:NoteMint(mint)
+    -- a card someone else minted only says what the seller claims about its minter
+    local who, cnt = parseMint(mint)
+    if who and baseName(who):lower() == from:lower() then GB:NoteMinter(who, cnt)
+    elseif who then GB:NoteHeard(who, cnt, from) end
     changed(self)
   elseif kind == "LC" then
     local l = self.listings[f[1]]
@@ -507,6 +654,18 @@ function GM:OnMessage(from, text)
         GB:Add(h.card, mint, "bought")
         changed(self, ("Bought %s from %s!"):format(GB.CARDS[h.card].name, from))
         if self.onBought then self.onBought(h.card) end
+        return
+      end
+      -- the seller's game said yes after we stopped waiting: their card is already
+      -- gone from their collection, so it's ours, and the chips we got back are paid again
+      local late = self.late[nonce]
+      if late and late.mint == mint and late.seller == from then
+        self.late[nonce] = nil
+        local chips = GB:Points()
+        if not GB:Spend(late.price) and chips > 0 then GB:Spend(chips) end
+        GB:Add(late.card, mint, "bought")
+        changed(self, ("Bought %s from %s (their answer came late)."):format(GB.CARDS[late.card].name, from))
+        if self.onBought then self.onBought(late.card) end
         return
       end
     end

@@ -30,6 +30,13 @@ TB.HOST_QUIET = 30       -- a host not heard from in this long has gone
 TB.LOBBY_STALE = 25      -- the lobby drops a table not heard from in this long
 TB.MAX_LEN = 240
 TB.SPAM = 40             -- messages from one player in 10 seconds before they're ignored
+TB.IDLE_ROUNDS = 5       -- a player who sits out this many hands in a row gives up the seat
+TB.ALL_IN_SECS = 1.5     -- once everyone sitting has bet, the cards come this soon
+-- Reactions anyone sitting can show on their seat ("EM:host:n"; older versions ignore it).
+-- A fixed few, not free text: the table is strangers.
+TB.EMOTES = { "GG", "Nice!", "Ouch!", "Come on!" }
+TB.EMOTE_SECS = 3        -- how long one shows
+TB.EMOTE_GAP = 1.5       -- the soonest the same player's next one counts
 
 -- cards travel as two letters: rank 1-13 as 1-9,a,b,c,d and the suit
 local RANK_CH = "123456789abcd"
@@ -145,9 +152,29 @@ function TB:Join(host)
 end
 
 -- the table's gone (closed, full, its host went quiet): back to the lobby
+-- What comes back when the table goes before the dealer played: every chip on a hand
+-- that's still alive, none on a hand that's already bust (that bet was lost when the
+-- card came, whatever happens to the table after).
+local function refundable(self, mine)
+  if self.phase ~= "play" then return mine.bet end
+  local s = self:MySeat()
+  if not s or not s.hands then return mine.bet end
+  local back, staked = 0, 0
+  for _, h in ipairs(s.hands) do
+    local stake = TB.Stake(s, h)
+    staked = staked + stake
+    if CS.Total(h.cards) <= 21 then back = back + stake end
+  end
+  -- chips put down for a double or split the host never dealt
+  return math.max(0, back + mine.bet - staked)
+end
+
 local function gone(self, why)
   local mine = self.mine
-  if mine and self.phase ~= "done" then CS:Pay(mine.bet, mine.bet); why = why .. " Your bet came back." end
+  if mine and self.phase ~= "done" then
+    local back = refundable(self, mine)
+    if back > 0 then CS:Pay(back, mine.bet); why = why .. " Your bet came back." end
+  end
   self:Reset()
   if self.onGone then self.onGone(why) end
   changed(self)
@@ -293,7 +320,38 @@ local function nextTurn(self)
   changed(self)
 end
 
+-- host: a player who's sat out IDLE_ROUNDS hands in a row (gone quiet, crashed, AFK)
+-- gives up the seat, so ghosts don't fill the table
+local function freeIdleSeats(self)
+  local freed = {}
+  for i = #self.seats, 1, -1 do
+    local s = self.seats[i]
+    if s.name ~= self.me then
+      s.idle = s.bet and 0 or (s.idle or 0) + 1
+      if s.idle >= TB.IDLE_ROUNDS then
+        table.remove(self.seats, i)
+        freed[#freed + 1] = s.name
+      end
+    end
+  end
+  if #freed > 0 then
+    self.send("ST:" .. names(self.seats))
+    -- (0.64 doesn't notice a seat list without it: "full" sends it back to the lobby)
+    for _, n in ipairs(freed) do self.send("NO:" .. n) end
+    self:Note(table.concat(freed, ", ") .. (" sat out %d hands: seat freed."):format(TB.IDLE_ROUNDS))
+    advertise(self)
+  end
+end
+
+-- host: everyone sitting has bet, so there's no need to wait out the clock
+local function allIn(self)
+  if self.phase ~= "betting" then return end
+  for _, s in ipairs(self.seats) do if not s.bet then return end end
+  self.deadline = math.min(self.deadline or 0, self:Now() + TB.ALL_IN_SECS)
+end
+
 local function deal(self)
+  freeIdleSeats(self)
   local playing = {}
   for _, s in ipairs(self.seats) do if s.bet then playing[#playing + 1] = s end end
   if #playing == 0 then
@@ -381,13 +439,27 @@ end
 function TB:Bet(amount)
   if self.phase ~= "betting" or not self:MySeat() or self:MySeat().bet then return false end
   if not CS:Take(amount) then return false end
-  self.mine = { round = self.round, bet = amount }
+  -- base: the bet you put down, which your own game settles by (not what the host says)
+  self.mine = { round = self.round, bet = amount, base = amount }
   self:MySeat().bet = amount
   if self.hosting then
     self.send(("BS:%d:%s:%d"):format(self.round, self.me, amount))
+    allIn(self)
   else
     self.send(("BE:%s:%d:%d"):format(self.host, self.round, amount))
   end
+  changed(self)
+  return true
+end
+
+---Show reaction n on your seat, for everyone at the table
+function TB:Emote(n)
+  local s = self:MySeat()
+  local now = self:Now()
+  if not s or not TB.EMOTES[n] or self.phase == "joining" then return false end
+  if s.emote and now - s.emote.at < TB.EMOTE_GAP then return false end
+  s.emote = { n = n, at = now }
+  self.send(("EM:%s:%d"):format(self.hosting and self.me or self.host, n))
   changed(self)
   return true
 end
@@ -473,6 +545,17 @@ function TB:OnMessage(from, text)
   local f = {}
   for part in (rest .. ":"):gmatch("([^:]*):") do f[#f + 1] = part end
 
+  -- a reaction from someone at your table
+  if kind == "EM" then
+    local s, n = self:Seat(from), tonumber(f[2])
+    if f[1] == (self.hosting and self.me or self.host) and s and TB.EMOTES[n]
+      and (not s.emote or now - s.emote.at >= TB.EMOTE_GAP) then
+      s.emote = { n = n, at = now }
+      changed(self)
+    end
+    return
+  end
+
   -- the lobby asking which tables are going
   if kind == "HI" then
     -- (at most every 2 seconds, however many are asking)
@@ -489,6 +572,12 @@ function TB:OnMessage(from, text)
       if not self:Seat(from) and #self.seats < TB.SEATS then
         self.seats[#self.seats + 1] = { name = from }
         self.send("ST:" .. names(self.seats))
+        -- betting's open: they can bet in this hand, not wait for the next
+        if self.phase == "betting" and self.deadline then
+          -- (time for them to bet, even if the clock was about to run out)
+          self.deadline = math.max(self.deadline, now + TB.BET_SECS - 5)
+          self.send(("BN:%d:%d:%s"):format(self.round, math.max(1, math.floor(self.deadline - now + 0.5)), names(self.seats)))
+        end
         self:Note(from .. " sat down.")
         advertise(self)
       elseif not self:Seat(from) then
@@ -511,6 +600,7 @@ function TB:OnMessage(from, text)
         and amount and amount >= CS.BETS[1] and amount <= CS.BETS[#CS.BETS] and amount == math.floor(amount) then
         s.bet = amount
         self.send(("BS:%d:%s:%d"):format(self.round, from, amount))
+        allIn(self)
         changed(self)
       end
     elseif kind == "AC" then
@@ -527,6 +617,9 @@ function TB:OnMessage(from, text)
   if kind == "ST" or kind == "AD" then
     local list = kind == "ST" and f[1] or f[2]
     setSeats(self, list)
+    if kind == "ST" and self.phase ~= "joining" and not self:MySeat() then
+      return gone(self, ("You sat out %d hands at %s's table: the seat went back."):format(TB.IDLE_ROUNDS, from))
+    end
     if self.phase == "joining" then
       if self:MySeat() then
         self.phase = "idle"
@@ -541,6 +634,14 @@ function TB:OnMessage(from, text)
     return gone(self, from .. " closed the table.")
   elseif self.phase == "joining" then
     return -- (not seated yet)
+  elseif kind == "BN" then
+    -- betting's open now (you just sat down): bet in this hand
+    local round = tonumber(f[1])
+    if not round or self.phase ~= "idle" then return end
+    self.round, self.phase, self.dealer = round, "betting", {}
+    self.splits = true
+    setSeats(self, f[3])
+    self.deadline = now + (tonumber(f[2]) or TB.BET_SECS)
   elseif kind == "BT" then
     local round = tonumber(f[1])
     if not round then return end
@@ -553,7 +654,12 @@ function TB:OnMessage(from, text)
     self.deadline = now + (tonumber(f[2]) or TB.BET_SECS)
   elseif kind == "BS" then
     local s = tonumber(f[1]) == self.round and self:Seat(f[2])
-    if s then s.bet = tonumber(f[3]) end
+    if s then
+      -- your own seat keeps the bet you put down: settling goes by it, and a host that
+      -- reported another amount could otherwise set what you win or lose
+      if s.name == self.me and self.mine and self.mine.round == self.round then s.bet = self.mine.base
+      else s.bet = tonumber(f[3]) end
+    end
   elseif kind == "DL" then
     if tonumber(f[1]) ~= self.round then return end
     local up = decode(f[2])
@@ -597,6 +703,9 @@ function TB:OnMessage(from, text)
     if tonumber(f[1]) ~= self.round then return end
     local cards = decodeAll(f[2])
     if not cards or #cards < 2 then return end
+    -- (the up card is the one already on the table: the window doesn't deal it again)
+    local up = self.dealer[1]
+    if up and up.r == cards[1].r and up.s == cards[1].s then cards[1] = up end
     turnOver(self, self.turn)
     self.dealer, self.turn, self.phase = cards, nil, "done"
     settleMine(self)
