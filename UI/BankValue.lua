@@ -37,8 +37,12 @@ function BV.AltMovable(f, key)
     if self.SetUserPlaced then pcall(self.SetUserPlaced, self, false) end
     local left, top = self:GetLeft(), self:GetTop()
     if not left or not top then return end
-    local s = self:GetEffectiveScale() / UIParent:GetEffectiveScale()
-    FI.settings[key] = { x = math.floor(left * s + 0.5), y = math.floor(top * s - UIParent:GetHeight() + 0.5), moved = true }
+    local fScale = self.GetEffectiveScale and self:GetEffectiveScale()
+    local uiScale = UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()
+    local ratio = (fScale and fScale > 0 and uiScale) and (uiScale / fScale) or 1
+    local uiLeft = (UIParent and UIParent.GetLeft and UIParent:GetLeft() or 0) * ratio
+    local uiTop = (UIParent and UIParent.GetTop and UIParent:GetTop() or UIParent:GetHeight() or 0) * ratio
+    FI.settings[key] = { x = math.floor(left - uiLeft + 0.5), y = math.floor(top - uiTop + 0.5), moved = true }
     self:ClearAllPoints()
     self:SetPoint("TOPLEFT", UIParent, "TOPLEFT", FI.settings[key].x, FI.settings[key].y)
   end)
