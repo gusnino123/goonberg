@@ -27,7 +27,12 @@ UI.GROUPS = {
 local function savePosition(f)
   local left, top = f:GetLeft(), f:GetTop()
   if not left or not top then return end
-  local spot = { point = "TOPLEFT", relPoint = "BOTTOMLEFT", x = math.floor(left + 0.5), y = math.floor(top + 0.5) }
+  local fScale = f.GetEffectiveScale and f:GetEffectiveScale()
+  local uiScale = UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()
+  local ratio = (fScale and fScale > 0 and uiScale) and (uiScale / fScale) or 1
+  local uiLeft = (UIParent and UIParent.GetLeft and UIParent:GetLeft() or 0) * ratio
+  local uiBottom = (UIParent and UIParent.GetBottom and UIParent:GetBottom() or 0) * ratio
+  local spot = { point = "TOPLEFT", relPoint = "BOTTOMLEFT", x = math.floor(left - uiLeft + 0.5), y = math.floor(top - uiBottom + 0.5) }
   if f.docked then FI.db.ahWindow = spot else FI.db.window = spot end
 end
 

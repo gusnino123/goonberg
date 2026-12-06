@@ -714,8 +714,13 @@ function UI:SetCasinoScale(s)
   local left, top = f:GetLeft(), f:GetTop()
   f:SetScale(s)
   if left and top then
+    local newScale = f.GetEffectiveScale and f:GetEffectiveScale()
+    local uiScale = UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()
+    local ratio = (newScale and newScale > 0 and uiScale) and (uiScale / newScale) or 1
+    local uiLeft = (UIParent and UIParent.GetLeft and UIParent:GetLeft() or 0) * ratio
+    local uiBottom = (UIParent and UIParent.GetBottom and UIParent:GetBottom() or 0) * ratio
     f:ClearAllPoints()
-    f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left * old / s, top * old / s)
+    f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left * old / s - uiLeft, top * old / s - uiBottom)
   end
   FI.db.casinoScale = s
   local p, _, rp, x, y = f:GetPoint()
