@@ -3041,3 +3041,23 @@ That watchlist code has more than %d items.
 That watchlist code is from a newer Goonberg Terminal. Update to import it.
 There's no watchlist called %s.
 Watchlist added: %s (%d items).
+Add items to follow them here. Right-click an item to take it off this list.
+Create
+Ctrl+A then Ctrl+C to copy, then paste it to someone.
+Delete
+Delete %s?
+Give the watchlist a name.
+Import
+Import a watchlist
+Items on no other list stop being watched, with their alerts.
+New
+New watchlist
+Paste a watchlist code (Ctrl+V), then press Import.
+Rename
+Rename %s
+Select all
+Share %s
+That name is too long: 32 letters at most.
+The last watchlist can't be deleted.
+There's already a watchlist called that.
+There's no watchlist called that.
