@@ -916,6 +916,7 @@ local help = {
   "/goon2 (or /goon craft)  - crafting profit for your professions",
   "/goon scan  - full Auction House scan (AH must be open)",
   "/goon watch <item>  |  /goon unwatch <item>",
+  "/goon watch export [<list>]  - a code for a watchlist to give someone  |  /goon watch import <code>  - add a shared watchlist",
   "/goon alert <item> below|above <price>  (e.g. 3g50s)",
   "/goon alert <item> clear",
   "/goon post <item> [guild|party|raid|say]  - share a price",
@@ -1139,6 +1140,10 @@ SlashCmdList.GOONBERG = function(msg)
     FI.UI:Show("lab")
   elseif cmd == "scan" then
     FI.Scanner:Start(true)
+  elseif cmd == "watch" and rest:lower():match("^export%f[%A]") then
+    FI.Alerts:ExportCommand(rest:sub(7))
+  elseif cmd == "watch" and rest:lower():match("^import%f[%A]") then
+    FI.Alerts:ImportCommand(rest:sub(7))
   elseif cmd == "watch" or cmd == "unwatch" then
     local id = FI:FindItem(rest)
     if not id then return FI:Print("Couldn't find that item. Shift-click it into the command, or scan the AH first.") end

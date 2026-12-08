@@ -3034,3 +3034,10 @@ x0 posts nothing: give how many (x20), or leave it out for all of it. Nothing wa
 |cff9e998fProfit Now and Change compare market prices now and 7 days ago. The recipe list's profit is what the cheapest listings give now.|r
 |cff9e998fWhat's on the AH counts at its own auction house's price (or its buyout, where that has none).|r
 ·  not enough listed
+Code for the watchlist %s. Copy the next line and paste it to someone:
+Paste a watchlist code after it: /goon watch import GTWL1:...
+That isn't a working watchlist code: it may be cut off or changed. Copy the whole code again.
+That watchlist code has more than %d items.
+That watchlist code is from a newer Goonberg Terminal. Update to import it.
+There's no watchlist called %s.
+Watchlist added: %s (%d items).

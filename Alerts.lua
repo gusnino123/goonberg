@@ -274,6 +274,147 @@ function A:RemoveFromWatchlist(name, itemID)
   return true
 end
 
+-- ---------------------------------------------------------------------------
+-- Share codes: a watchlist as a line of text to paste to someone else.
+--   GTWL1:<check>:<item IDs in base 36, comma separated>:<list name>
+-- The name comes last, so it may hold ":" or ",". <check> is a short checksum of
+-- everything after it (version included), so a code cut off or changed on the way is
+-- refused. Item IDs are in base 36 as guild sync sends numbers (Sync.lua).
+-- ---------------------------------------------------------------------------
+A.SHARE_VERSION = 1
+A.SHARE_ITEMS_MAX = 1000 -- items in one code
+A.SHARE_ID_MAX = 2147483647
+A.SHARE_CODE_MAX = 16000 -- characters in one code
+
+-- a short check of a text: polynomial hash, 5 base-36 characters
+local function checksum(s)
+  local h = 5381
+  for i = 1, #s do
+    h = (h * 33 + s:byte(i)) % 60466176 -- 36^5
+  end
+  local c = FI.Sync.b36(h)
+  return ("00000" .. c):sub(-5)
+end
+
+---A watchlist (nil: the active one) as a share code, or nil when there's no such list
+function A:ExportWatchlist(name)
+  local realm = home()
+  local lists = ensureLists(realm)
+  local at = name == nil and activeIndex(realm) or findList(lists, name)
+  if not at then return nil end
+  local l = lists[at]
+  local ids = {}
+  for i, id in ipairs(l.items) do ids[i] = FI.Sync.b36(id) end
+  local v = tostring(A.SHARE_VERSION)
+  local rest = table.concat(ids, ",") .. ":" .. l.name
+  return "GTWL" .. v .. ":" .. checksum(v .. ":" .. rest) .. ":" .. rest
+end
+
+-- the first `letters` letters of a name, never cutting a letter in half
+local function cutLetters(name, letters)
+  local n, i = 0, 1
+  while i <= #name do
+    local b = name:byte(i)
+    if b < 128 or b >= 192 then
+      if n == letters then return name:sub(1, i - 1) end
+      n = n + 1
+    end
+    i = i + 1
+  end
+  return name
+end
+
+-- a name no list has yet: "Flips", else "Flips (2)", "Flips (3)"... (cut to the name
+-- length cap, letters counted)
+local function freeName(lists, name)
+  if not findList(lists, name) then return name end
+  local n = 2
+  while true do
+    local suffix = " (" .. n .. ")"
+    local base = name
+    base = cutLetters(base, A.LIST_NAME_MAX - #suffix)
+    base = base:gsub("%s+$", "")
+    local candidate = base .. suffix
+    if not findList(lists, candidate) then return candidate end
+    n = n + 1
+  end
+end
+
+-- cut a name to the name length cap, never in the middle of a letter
+local function capName(name)
+  name = cutLetters(name, A.LIST_NAME_MAX)
+  return (name:gsub("%s+$", ""))
+end
+
+---Adds a shared watchlist as a new list. The code is someone else's text: anything
+---malformed, changed or of an unknown version is refused, and nothing is added.
+---Items not watched yet are watched, without alerts; items already watched keep theirs.
+---@return boolean ok
+---@return string nameOrWhy  the new list's name, or "bad", "version", "changed", "toomany" or "empty"
+function A:ImportWatchlist(code)
+  if type(code) ~= "string" or #code > A.SHARE_CODE_MAX then return false, "bad" end
+  -- (spaces and line breaks around the code)
+  code = code:gsub("^%s+", ""):gsub("%s+$", "")
+  local prefix, version, check, body = code:match("^(%a+)(%d+):(%w+):(.*)$")
+  if not prefix or prefix:upper() ~= "GTWL" then return false, "bad" end
+  if tonumber(version) ~= A.SHARE_VERSION then return false, "version" end
+  if checksum(version .. ":" .. body):lower() ~= check:lower() then return false, "changed" end
+  local idsText, name = body:match("^([^:]*):(.*)$")
+  if not idsText then return false, "bad" end
+  name = capName(cleanName(name))
+  if name == "" then return false, "empty" end
+  local ids, seen = {}, {}
+  if idsText ~= "" then
+    for token in (idsText .. ","):gmatch("([^,]*),") do
+      if not token:match("^%w+$") then return false, "bad" end
+      local id = FI.Sync.n36(token)
+      if not id or id ~= math.floor(id) or id < 1 or id > A.SHARE_ID_MAX then return false, "bad" end
+      if not seen[id] then
+        seen[id] = true
+        ids[#ids + 1] = id
+        if #ids > A.SHARE_ITEMS_MAX then return false, "toomany" end
+      end
+    end
+  end
+  local realm = home()
+  local lists = ensureLists(realm)
+  name = freeName(lists, name)
+  lists[#lists + 1] = { name = name, items = ids }
+  for _, id in ipairs(ids) do
+    if not realm.watch[id] then realm.watch[id] = { added = time() } end
+  end
+  FI:Fire("FI_WATCH_CHANGED")
+  return true, name
+end
+
+-- /goon watch export [<list>]: the code on its own chat line, to copy
+function A:ExportCommand(name)
+  name = cleanName(name)
+  local realm = home()
+  local lists = ensureLists(realm)
+  local at = name ~= "" and findList(lists, name) or (name == "" and activeIndex(realm) or nil)
+  if not at then return FI:Print("There's no watchlist called %s.", name) end
+  local code = self:ExportWatchlist(lists[at].name)
+  FI:Print("Code for the watchlist %s. Copy the next line and paste it to someone:", lists[at].name)
+  DEFAULT_CHAT_FRAME:AddMessage(code)
+end
+
+-- /goon watch import <code>
+function A:ImportCommand(code)
+  if not code or code:gsub("%s", "") == "" then
+    return FI:Print("Paste a watchlist code after it: /goon watch import GTWL1:...")
+  end
+  local ok, name = self:ImportWatchlist(code)
+  if ok then return FI:Print("Watchlist added: %s (%d items).", name, #self:WatchlistItems(name)) end
+  if name == "version" then
+    FI:Print("That watchlist code is from a newer Goonberg Terminal. Update to import it.")
+  elseif name == "toomany" then
+    FI:Print("That watchlist code has more than %d items.", A.SHARE_ITEMS_MAX)
+  else
+    FI:Print("That isn't a working watchlist code: it may be cut off or changed. Copy the whole code again.")
+  end
+end
+
 function A:Watch(itemID)
   local realm = home()
   local lists = ensureLists(realm)
