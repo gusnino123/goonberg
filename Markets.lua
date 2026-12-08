@@ -253,6 +253,16 @@ local function mergeMarket(dst, src)
     end
   end
   if dst.seedBuilt ~= src.seedBuilt then dst.seedBuilt = nil end -- (merging it again adds nothing twice)
+  -- named watchlists (Alerts.lua) go by name, not position: filled in by position, two
+  -- different lists saved first in each copy would become one. The newer copy's lists
+  -- come first, and its active list is kept.
+  if type(src.watchlists) == "table" or type(dst.watchlists) == "table" then
+    local first, second = dst.watchlists, src.watchlists
+    local active = dst.activeWatchlist
+    if srcNewer then first, second, active = src.watchlists, dst.watchlists, src.activeWatchlist or active end
+    dst.watchlists = FI.Alerts.MergeWatchlists(first, second)
+    dst.activeWatchlist = active or src.activeWatchlist
+  end
 end
 
 -- ---------------------------------------------------------------------------

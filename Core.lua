@@ -659,6 +659,8 @@ end
 ---@field items table<integer, GT.Item>
 ---@field index number[]                Goonberg Index: flat time, level pairs
 ---@field watch table<integer, GT.Watch>
+---@field watchlists GT.Watchlist[]?    named watchlists, in the order shown (Alerts.lua)
+---@field activeWatchlist string?       the named watchlist /goon watch adds to
 ---@field lastScan integer
 ---@field scans integer
 ---@field lastFull integer?             time of your last complete scan of this market
@@ -682,6 +684,11 @@ end
 ---@field above integer?
 ---@field belowFired boolean?
 ---@field aboveFired boolean?
+
+---A named watchlist: its items, in the order they were added
+---@class GT.Watchlist
+---@field name string
+---@field items integer[]
 
 local defaults = {
   settings = {
@@ -723,7 +730,7 @@ end
 -- FI.market is the market the tabs show ("home" or "neutral").
 -- ---------------------------------------------------------------------------
 FI.market = "home"
-local PERSONAL = { ledger = true, recipes = true, watch = true, board = true, syncPeers = true, lastOnline = true, bank = true }
+local PERSONAL = { ledger = true, recipes = true, watch = true, watchlists = true, activeWatchlist = true, board = true, syncPeers = true, lastOnline = true, bank = true }
 
 local function newMarket()
   return { items = {}, index = {}, watch = {}, lastScan = 0, scans = 0 }

@@ -5,20 +5,300 @@ local _, FI = ...
 local A = {}
 FI.Alerts = A
 
+-- ---------------------------------------------------------------------------
+-- Named watchlists. realm.watch stays every watched item with its alerts, whichever
+-- lists it's on: alerts, the Lab's "Your watchlist" and the chart read it as before.
+-- realm.watchlists = { { name = "Watchlist", items = { itemID, ... } }, ... }, in the
+-- order they're shown, and its items together are the items in realm.watch.
+-- realm.activeWatchlist is the name of the list /goon watch and the Watch button add
+-- to (a name, so deleting or merging lists can't point it at another list).
+-- ---------------------------------------------------------------------------
+A.LIST_NAME_MAX = 32 -- letters: a list's name in the chart's side panel (214 px wide)
+
+-- Your watch list and alerts are your faction's auction house's (scans there set them
+-- off, FI_SCAN_DONE below), whichever market is on screen: they're set, armed and
+-- pointed against its prices, never the neutral AH's.
+local function home() return FI:Market("home") end
+
+-- a list's name as it's kept and compared: no colour codes or control characters, trimmed
+local function cleanName(name)
+  if type(name) ~= "string" then return "" end
+  return (name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|", ""):gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function nameKey(name) return cleanName(name):lower() end
+
+-- the index of the list called `name`, or nil
+local function findList(lists, name)
+  local k = nameKey(name)
+  if k == "" then return nil end
+  for i, l in ipairs(lists) do
+    if nameKey(l.name) == k then return i end
+  end
+end
+
+-- letters, not bytes: a Chinese or accented name counts each letter once
+local function nameLength(name)
+  local n = 0
+  for i = 1, #name do
+    local b = name:byte(i)
+    if b < 128 or b >= 192 then n = n + 1 end
+  end
+  return n
+end
+
+local function hasItem(l, itemID)
+  for _, id in ipairs(l.items) do if id == itemID then return true end end
+  return false
+end
+
+local function addItem(l, itemID)
+  if hasItem(l, itemID) then return false end
+  l.items[#l.items + 1] = itemID
+  return true
+end
+
+local function removeItem(l, itemID)
+  for i, id in ipairs(l.items) do
+    if id == itemID then table.remove(l.items, i); return true end
+  end
+  return false
+end
+
+-- a saved lists table as it's kept: each list a name and a list of item IDs, names
+-- unique (the same name twice, as two saved copies can give, becomes one list)
+local function tidyLists(saved)
+  local lists = {}
+  for _, l in ipairs(saved) do
+    if type(l) == "table" then
+      local name = cleanName(l.name)
+      if name == "" then name = "Watchlist" end
+      local at = findList(lists, name)
+      if not at then
+        lists[#lists + 1] = { name = name, items = {} }
+        at = #lists
+      end
+      for _, id in ipairs(type(l.items) == "table" and l.items or {}) do
+        if type(id) == "number" then addItem(lists[at], id) end
+      end
+    end
+  end
+  return lists
+end
+
+-- two saved copies of the named lists (Markets.lua merges them at login): lists are
+-- matched by name and joined, items in the first copy's order then the other's
+function A.MergeWatchlists(a, b)
+  if type(a) ~= "table" then return type(b) == "table" and b or nil end
+  if type(b) ~= "table" then return a end
+  local lists = tidyLists(a)
+  for _, l in ipairs(tidyLists(b)) do
+    local at = findList(lists, l.name)
+    if not at then
+      lists[#lists + 1] = l
+    else
+      for _, id in ipairs(l.items) do addItem(lists[at], id) end
+    end
+  end
+  return lists
+end
+
+local function activeIndex(realm)
+  return findList(realm.watchlists, realm.activeWatchlist) or 1
+end
+
+-- The lists, made on first use. Before named lists there was one watchlist, realm.watch:
+-- it becomes a list called "Watchlist".
+-- A login merge of two saved copies (Markets.lua) joins realm.watch item by item, so it
+-- can hold items on no list: those go on the active list. An item on a list but not
+-- watched leaves the lists: only an older version, which doesn't know the lists, can
+-- unwatch it.
+local function ensureLists(realm)
+  local lists = realm.watchlists
+  if type(lists) ~= "table" then
+    local items = {}
+    for id in pairs(realm.watch) do
+      if type(id) == "number" then items[#items + 1] = id end
+    end
+    -- oldest first, so the list reads in the order things were watched
+    table.sort(items, function(a, b)
+      local wa, wb = realm.watch[a], realm.watch[b]
+      local ta = type(wa) == "table" and wa.added or 0
+      local tb = type(wb) == "table" and wb.added or 0
+      if ta ~= tb then return ta < tb end
+      return a < b
+    end)
+    lists = { { name = "Watchlist", items = items } }
+  else
+    lists = tidyLists(lists)
+  end
+  if #lists == 0 then lists[1] = { name = "Watchlist", items = {} } end
+  realm.watchlists = lists
+  local listed = {}
+  for _, l in ipairs(lists) do
+    for i = #l.items, 1, -1 do
+      local id = l.items[i]
+      if realm.watch[id] then listed[id] = true else table.remove(l.items, i) end
+    end
+  end
+  local active = lists[activeIndex(realm)]
+  local missing = {}
+  for id in pairs(realm.watch) do
+    if type(id) == "number" and not listed[id] then missing[#missing + 1] = id end
+  end
+  table.sort(missing)
+  for _, id in ipairs(missing) do addItem(active, id) end
+  return lists
+end
+
+---The names of your watchlists, in order
+function A:WatchlistNames()
+  local realm = home()
+  local names = {}
+  for i, l in ipairs(ensureLists(realm)) do names[i] = l.name end
+  return names
+end
+
+---The name of the watchlist /goon watch and the Watch button add to
+function A:ActiveWatchlist()
+  local realm = home()
+  return ensureLists(realm)[activeIndex(realm)].name
+end
+
+function A:SetActiveWatchlist(name)
+  local realm = home()
+  local at = findList(ensureLists(realm), name)
+  if not at then return false end
+  realm.activeWatchlist = realm.watchlists[at].name
+  FI:Fire("FI_WATCH_CHANGED")
+  return true
+end
+
+---The items on the watchlist called `name`, in the order they were added (nil: the
+---active one). A copy: sorting it doesn't reorder the list.
+function A:WatchlistItems(name)
+  local realm = home()
+  local lists = ensureLists(realm)
+  local at = name == nil and activeIndex(realm) or findList(lists, name)
+  local out = {}
+  if at then for i, id in ipairs(lists[at].items) do out[i] = id end end
+  return out
+end
+
+---The names of the watchlists an item is on, in order
+function A:WatchlistsOf(itemID)
+  local out = {}
+  for _, l in ipairs(ensureLists(home())) do
+    if hasItem(l, itemID) then out[#out + 1] = l.name end
+  end
+  return out
+end
+
+---A new, empty watchlist. Names are unique whatever their capitals.
+---@return boolean ok
+---@return string? why  "empty", "long" or "exists" when not
+function A:CreateWatchlist(name)
+  local realm = home()
+  local lists = ensureLists(realm)
+  name = cleanName(name)
+  if name == "" then return false, "empty" end
+  if nameLength(name) > A.LIST_NAME_MAX then return false, "long" end
+  if findList(lists, name) then return false, "exists" end
+  lists[#lists + 1] = { name = name, items = {} }
+  FI:Fire("FI_WATCH_CHANGED")
+  return true
+end
+
+function A:RenameWatchlist(name, newName)
+  local realm = home()
+  local lists = ensureLists(realm)
+  local at = findList(lists, name)
+  if not at then return false, "missing" end
+  newName = cleanName(newName)
+  if newName == "" then return false, "empty" end
+  if nameLength(newName) > A.LIST_NAME_MAX then return false, "long" end
+  local other = findList(lists, newName)
+  if other and other ~= at then return false, "exists" end
+  local wasActive = activeIndex(realm) == at
+  lists[at].name = newName
+  if wasActive then realm.activeWatchlist = newName end
+  FI:Fire("FI_WATCH_CHANGED")
+  return true
+end
+
+-- Items on no other list stop being watched, with their alerts; items on another list
+-- keep theirs. The last list isn't deleted: there's always one to watch into.
+function A:DeleteWatchlist(name)
+  local realm = home()
+  local lists = ensureLists(realm)
+  local at = findList(lists, name)
+  if not at then return false, "missing" end
+  if #lists == 1 then return false, "last" end
+  local wasActive = activeIndex(realm) == at
+  local gone = table.remove(lists, at)
+  for _, id in ipairs(gone.items) do
+    local elsewhere = false
+    for _, l in ipairs(lists) do if hasItem(l, id) then elsewhere = true; break end end
+    if not elsewhere then realm.watch[id] = nil end
+  end
+  if wasActive then realm.activeWatchlist = lists[math.min(at, #lists)].name end
+  FI:Fire("FI_WATCH_CHANGED")
+  return true
+end
+
+---Puts an item on a watchlist (nil: the active one), and watches it
+function A:AddToWatchlist(name, itemID)
+  local realm = home()
+  local lists = ensureLists(realm)
+  local at = name == nil and activeIndex(realm) or findList(lists, name)
+  if not at or type(itemID) ~= "number" then return false end
+  local added = addItem(lists[at], itemID)
+  if not realm.watch[itemID] then
+    realm.watch[itemID] = { added = time() }
+    added = true
+  end
+  if added then FI:Fire("FI_WATCH_CHANGED") end
+  return true
+end
+
+-- Off this list only: an item on no other list stops being watched, with its alerts
+function A:RemoveFromWatchlist(name, itemID)
+  local realm = home()
+  local lists = ensureLists(realm)
+  local at = name == nil and activeIndex(realm) or findList(lists, name)
+  if not at or not removeItem(lists[at], itemID) then return false end
+  local elsewhere = false
+  for _, l in ipairs(lists) do if hasItem(l, itemID) then elsewhere = true; break end end
+  if not elsewhere then realm.watch[itemID] = nil end
+  FI:Fire("FI_WATCH_CHANGED")
+  return true
+end
+
 function A:Watch(itemID)
-  local realm = FI:Realm()
+  local realm = home()
+  local lists = ensureLists(realm)
+  local added = addItem(lists[activeIndex(realm)], itemID)
   if not realm.watch[itemID] then
     realm.watch[itemID] = { added = time() }
     FI:Print("Watching %s.", FI:ItemLink(itemID) or FI:ItemName(itemID))
+    FI:Fire("FI_WATCH_CHANGED")
+  elseif added then
     FI:Fire("FI_WATCH_CHANGED")
   end
 end
 
 function A:Unwatch(itemID)
-  local realm = FI:Realm()
+  local realm = home()
+  local lists = ensureLists(realm)
+  local removed = false
+  for _, l in ipairs(lists) do
+    if removeItem(l, itemID) then removed = true end
+  end
   if realm.watch[itemID] then
     realm.watch[itemID] = nil
     FI:Print("Stopped watching %s.", FI:ItemName(itemID))
+    FI:Fire("FI_WATCH_CHANGED")
+  elseif removed then
     FI:Fire("FI_WATCH_CHANGED")
   end
 end
@@ -34,11 +314,6 @@ function A:List()
   table.sort(list, function(a, b) return FI:ItemName(a) < FI:ItemName(b) end)
   return list
 end
-
--- Your watch list and alerts are your faction's auction house's (scans there set them
--- off, FI_SCAN_DONE below), whichever market is on screen: they're set, armed and
--- pointed against its prices, never the neutral AH's.
-local function home() return FI:Market("home") end
 
 ---Which way an alert at `copper` points: "below" when it's under the item's lowest
 ---price at your faction's AH now (or its market price), else "above".
@@ -56,6 +331,9 @@ function A:SetAlert(itemID, dir, copper)
     if not copper then return end
     w = { added = time() }
     realm.watch[itemID] = w
+    -- watched now: on the active watchlist too
+    local lists = ensureLists(realm)
+    addItem(lists[activeIndex(realm)], itemID)
   end
   w[dir] = copper
   w[dir .. "Fired"] = nil
