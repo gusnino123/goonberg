@@ -1,6 +1,6 @@
 -- Disenchant/Tables.lua (classic disenchant tables from the cMaNGOS classic-db): every
 -- table the rules point at exists and its chances add up; classic items get their table
--- by quality, item level and weapon or armor (shields and off-hands count as weapons);
+-- by quality, item level and weapon or armor (shields and off-hands count as armor);
 -- WoW Forever's own items (past the classic IDs) keep the required-level band table.
 local fi, env = dofile("tools/tests/addon.lua")
 fi.settings = {}
@@ -10,7 +10,7 @@ fi.db = {}
 local items = {
   [100] = { 4, "INVTYPE_CHEST", 2, 30, 25 },      -- green armor, item level 30
   [101] = { 2, "INVTYPE_WEAPON", 2, 30, 25 },     -- green weapon, item level 30
-  [102] = { 4, "INVTYPE_SHIELD", 2, 30, 25 },     -- green shield: a weapon table
+  [102] = { 4, "INVTYPE_SHIELD", 2, 30, 25 },     -- green shield: an armor table
   [103] = { 4, "INVTYPE_HOLDABLE", 2, 12, 7 },    -- green off-hand, item level 12
   [104] = { 4, "INVTYPE_FINGER", 3, 72, 60 },     -- blue ring, item level 72
   [105] = { 2, "INVTYPE_2HWEAPON", 4, 70, 60 },   -- epic two-hander
@@ -76,12 +76,16 @@ assert(near(r[11083][1], 0.75) and near(r[11083][2], 1.5))
 assert(near(r[11082][1], 0.20) and near(r[11082][2], 1.5))
 assert(near(r[11084][1], 0.05) and near(r[11084][2], 1))
 
--- 3. Weapons swap dust and essence; shields and off-hands use the weapon tables
+-- 3. Weapons swap dust and essence; shields and off-hands use the armor tables
 assert(D:Band(101).key == "t24")
-assert(D:Band(102).key == "t24", "a shield disenchants like a weapon")
+assert(D:Band(102).key == "t4", "a shield disenchants like armor")
 r = results(103)
-assert(D:Band(103).key == "t21" and near(r[10938][1], 0.8) and near(r[10940][1], 0.2),
-  "a low off-hand: mostly Lesser Magic Essence")
+assert(D:Band(103).key == "t1" and near(r[10940][1], 0.8) and near(r[10938][1], 0.2),
+  "a low off-hand: mostly Strange Dust")
+
+-- 3b. Epic armor at item level 50 is in the 46-50 band, like epic weapons
+items[110] = { 4, "INVTYPE_CHEST", 4, 50, 45 }
+assert(D:Band(110).key == "t62", "epic armor 50: 2-4 Large Radiant Shards")
 
 -- 4. Blue item level 72: Large Brilliant Shard, rarely a Nexus Crystal (table 50 patched from 49)
 r = results(104)
