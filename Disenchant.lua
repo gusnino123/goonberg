@@ -4,8 +4,8 @@
 -- an item disenchants into, so this starts from tables:
 --  - classic items: the game's own disenchant tables, from the cMaNGOS classic-db
 --    (Disenchant/Tables.lua, built by tools/build_disenchant.py). Which table an item
---    uses follows from its quality, ITEM level and whether it counts as a weapon
---    (weapons, shields and held-in-off-hand items).
+--    uses follows from its quality, ITEM level and whether it's a weapon (shields and
+--    held-in-off-hand items disenchant like armor).
 --  - WoW Forever's own items (IDs past the classic ones): the WoW Forever disenchanting
 --    table, bands by the item's REQUIRED level (the "Requires Level" line).
 --    Source: wow-professions.com/forever/disenchanting-guide (checked November 2026).
@@ -99,20 +99,18 @@ end
 ---@field weapon boolean
 ---@field table integer?   the classic disenchant table (FI.DisenchantData.loot), when known
 
--- Weapons, shields and held-in-off-hand items use the classic weapon tables
-local WEAPON_SLOTS = { INVTYPE_SHIELD = true, INVTYPE_HOLDABLE = true }
-
 ---The classic disenchant table an item uses (FI.DisenchantData), or nil for items that
----aren't classic ones (WoW Forever's own) or have no item level yet.
+---aren't classic ones (WoW Forever's own) or have no item level yet. Only weapons
+---(class 2) use the weapon tables: shields and held-in-off-hand items are armor.
 ---@return integer?
-function D:ClassicTable(itemID, quality, classID, equipLoc, ilvl)
+function D:ClassicTable(itemID, quality, classID, ilvl)
   local data = FI.DisenchantData
   if not data or not itemID or itemID > (data.maxClassicID or 0) then return nil end
   local listed = data.items and data.items[itemID]
   if listed then return listed end
   local byKind = data.rules and data.rules[quality]
   if not byKind or not ilvl or ilvl <= 0 then return nil end
-  local ranges = byKind[(classID == 2 or WEAPON_SLOTS[equipLoc or ""]) and "w" or "a"]
+  local ranges = byKind[classID == 2 and "w" or "a"]
   if not ranges or #ranges == 0 then return nil end
   for _, r in ipairs(ranges) do
     if ilvl <= r[1] then return r[2] end
@@ -139,7 +137,7 @@ function D:Band(itemID)
   local level = (reqLevel and reqLevel > 0) and reqLevel or math.max(1, (ilvl or 1) - 5)
   local weapon = classID == 2
   -- a classic item: the game's own table, by item level
-  local t = self:ClassicTable(itemID, quality, classID, equipLoc, ilvl)
+  local t = self:ClassicTable(itemID, quality, classID, ilvl)
   if t then
     return { key = "t" .. t, quality = quality, level = level, weapon = weapon, table = t }, true
   end
