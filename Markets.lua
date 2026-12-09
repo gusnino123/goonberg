@@ -247,6 +247,14 @@ local function mergeMarket(dst, src)
   for _, k in ipairs({ "lastScan", "liveScan", "lastOnline" }) do dst[k] = newest(dst[k], src[k]) end
   dst.scans = (dst.scans or 0) + (src.scans or 0)
   if src.lastShared and src.lastShared.t > (dst.lastShared and dst.lastShared.t or 0) then dst.lastShared = src.lastShared end
+  -- (each copy's watched items before they're joined: a copy saved before named
+  -- watchlists has them as its one list, below)
+  local function shallow(t)
+    local out = {}
+    for k, v in pairs(type(t) == "table" and t or {}) do out[k] = v end
+    return out
+  end
+  local dstWatch, srcWatch = shallow(dst.watch), shallow(src.watch)
   for _, k in ipairs({ "watch", "scanDays", "buyCaps", "sellPresets", "board", "syncPeers" }) do
     if type(src[k]) == "table" then
       if srcNewer then dst[k] = fill(src[k], dst[k] or {}) else dst[k] = fill(dst[k] or {}, src[k]) end
@@ -255,15 +263,23 @@ local function mergeMarket(dst, src)
   if dst.seedBuilt ~= src.seedBuilt then dst.seedBuilt = nil end -- (merging it again adds nothing twice)
   -- named watchlists (Alerts.lua) go by name, not position: filled in by position, two
   -- different lists saved first in each copy would become one. The newer copy's lists
-  -- come first, and its active list is kept.
+  -- come first, and its active list is kept (a copy always names its own: Alerts.lua).
+  -- A copy saved before named lists has one watchlist, its watched items: that's its
+  -- "Watchlist" list here, so they don't land on whichever list is active.
   if type(src.watchlists) == "table" or type(dst.watchlists) == "table" then
-    local first, second = dst.watchlists, src.watchlists
-    local active = dst.activeWatchlist
-    if srcNewer then first, second, active = src.watchlists, dst.watchlists, src.activeWatchlist or active end
-    dst.watchlists = FI.Alerts.MergeWatchlists(first, second)
-    dst.activeWatchlist = active or src.activeWatchlist
+    local A = FI.Alerts
+    local mine = type(dst.watchlists) == "table" and dst.watchlists or { A.WatchlistFromWatch(dstWatch) }
+    local theirs = type(src.watchlists) == "table" and src.watchlists or { A.WatchlistFromWatch(srcWatch) }
+    local first, second = mine, theirs
+    local active, other = dst.activeWatchlist, src.activeWatchlist
+    if srcNewer then first, second, active, other = theirs, mine, src.activeWatchlist, dst.activeWatchlist end
+    -- (a newer copy that never named its active list was on its first)
+    if not active and type(first[1]) == "table" then active = first[1].name end
+    dst.watchlists = A.MergeWatchlists(first, second)
+    dst.activeWatchlist = active or other
   end
 end
+M.MergeMarket = mergeMarket -- (for the tests)
 
 -- ---------------------------------------------------------------------------
 -- Moving what's saved to its market

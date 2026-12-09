@@ -30,7 +30,7 @@ end
 local INNER_W = LEFT_W - 28
 local WHY = {
   empty = "Give the watchlist a name.",
-  long = "That name is too long: 32 letters at most.",
+  long = "That name is too long: %d letters at most.",
   exists = "There's already a watchlist called that.",
   missing = "There's no watchlist called that.",
   last = "The last watchlist can't be deleted.",
@@ -39,6 +39,13 @@ local IMPORT_WHY = {
   version = "That watchlist code is from a newer Goonberg Terminal. Update to import it.",
   toomany = "That watchlist code has more than %d items.",
 }
+-- why a name wasn't taken, as text
+local function whyText(why)
+  local text = WHY[why]
+  if not text then return "" end
+  if why == "long" then text = text:format(FI.Alerts.LIST_NAME_MAX) end
+  return FI.Tr(text)
+end
 local IMPORT_BAD = "That isn't a working watchlist code: it may be cut off or changed. Copy the whole code again."
 
 local submitListDialog
@@ -46,11 +53,14 @@ local submitListDialog
 -- a small panel over the top of the list: a name to type (New, Rename), a code to copy
 -- (Share) or to paste (Import)
 local function buildListDialog(tab, side, listHolder)
-  local d = W.Box(side, C.panel, C.border)
+  -- (the window's own colour: C.panel is see-through on the classic skin, and the rows
+  -- under the panel would show through it)
+  local d = W.Box(side, C.window, C.border, 1)
   d:SetPoint("TOPLEFT", listHolder, "TOPLEFT", 6, 0)
   d:SetPoint("TOPRIGHT", listHolder, "TOPRIGHT", -6, 0)
   d:SetHeight(150)
-  d:SetFrameLevel(listHolder:GetFrameLevel() + 10)
+  -- over the list and its scrollbar (W.List puts the bar 10 levels above the list)
+  d:SetFrameLevel(listHolder:GetFrameLevel() + 30)
   d:EnableMouse(true) -- clicks don't reach the rows under it
   d:Hide()
   tab.listDialog = d
@@ -60,9 +70,10 @@ local function buildListDialog(tab, side, listHolder)
   d.title:SetPoint("RIGHT", -10, 0)
   d.title:SetJustifyH("LEFT")
 
-  local box = W.EditBox(d, INNER_W - 20, "")
+  -- a plain box (no search glass), and not one shift-clicked items go into: a list's
+  -- name isn't an item link
+  local box = W.EditBox(d, INNER_W - 20, "", true)
   box:SetPoint("TOPLEFT", 10, -28)
-  trackFocus(box)
   d.box = box
 
   -- a share code, or a code to paste: several lines, selected for Ctrl+C, in a box that
@@ -70,16 +81,29 @@ local function buildListDialog(tab, side, listHolder)
   local codeBg = W.Box(d, C.sunken, C.border, nil, true)
   codeBg:SetPoint("TOPLEFT", 10, -28)
   codeBg:SetSize(INNER_W - 20, 64)
-  local scroll = CreateFrame("ScrollFrame", nil, codeBg, "UIPanelScrollFrameTemplate")
-  scroll:SetPoint("TOPLEFT", 6, -5)
-  scroll:SetPoint("BOTTOMRIGHT", -24, 5)
+  -- the game's scroll frame with its bar where the skin uses the game's art, else a bar
+  -- of the skin's own (as Settings does)
+  local scroll
+  if W.HasTemplate("UIPanelScrollFrameTemplate") then
+    scroll = CreateFrame("ScrollFrame", nil, codeBg, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 6, -5)
+    scroll:SetPoint("BOTTOMRIGHT", -24, 5)
+  else
+    scroll = CreateFrame("ScrollFrame", nil, codeBg)
+    scroll:SetPoint("TOPLEFT", 6, -5)
+    scroll:SetPoint("BOTTOMRIGHT", -18, 5)
+    d.codeBar = W.ScrollBar(scroll)
+  end
   local code = CreateFrame("EditBox", nil, scroll)
   code:SetMultiLine(true)
   code:SetWidth(INNER_W - 50)
   code:SetAutoFocus(false)
   code:SetFont(W.FONT, W.Size(12), "")
   code:SetTextColor(C.text[1], C.text[2], C.text[3])
-  code:SetScript("OnTextChanged", function() scroll:UpdateScrollChildRect() end)
+  code:SetScript("OnTextChanged", function()
+    scroll:UpdateScrollChildRect()
+    if d.codeBar and d.codeBar.Update then d.codeBar:Update() end
+  end)
   scroll:SetScrollChild(code)
   d.codeBg, d.code = codeBg, code
 
@@ -129,8 +153,14 @@ local function showListDialog(tab, mode)
     d.ok:SetLabel("Rename")
   elseif mode == "share" then
     d.title:SetText(FI.Tr(("Share %s"):format(active)))
-    d.code:SetText(FI.Alerts:ExportWatchlist(active) or "")
-    d.note:SetText(FI.Tr("Ctrl+A then Ctrl+C to copy, then paste it to someone."))
+    local code = A:ExportWatchlist(active)
+    d.code:SetText(FI.Tr(code or ""))
+    if code then
+      d.note:SetText(FI.Tr("Ctrl+A then Ctrl+C to copy, then paste it to someone."))
+    else
+      d.note:SetText(FI.Tr(("The watchlist %s has more than %d items: too many for one code."):format(active, A.SHARE_ITEMS_MAX)))
+      d.ok:Hide()
+    end
     d.ok:SetLabel("Select all")
   elseif mode == "import" then
     d.title:SetText(FI.Tr("Import a watchlist"))
@@ -140,7 +170,7 @@ local function showListDialog(tab, mode)
   elseif mode == "delete" then
     d.title:SetText(FI.Tr(("Delete %s?"):format(active)))
     if #A:WatchlistNames() == 1 then
-      d.note:SetText(FI.Tr(WHY.last))
+      d.note:SetText(FI.Tr(whyText("last")))
       d.ok:Hide()
     else
       d.note:SetText(FI.Tr("Items on no other list stop being watched, with their alerts."))
@@ -167,14 +197,19 @@ function submitListDialog(tab)
   end
   if d.mode == "delete" then
     local ok, why = A:DeleteWatchlist(A:ActiveWatchlist())
-    if ok then d:Hide() else d.note:SetText(FI.Tr(WHY[why] or "")) end
+    if ok then d:Hide() else d.note:SetText(FI.Tr(whyText(why))) end
     return
   end
   if d.mode == "import" then
     local ok, name = A:ImportWatchlist(d.code:GetText())
     if ok then
       A:SetActiveWatchlist(name)
-      d.note:SetText(FI.Tr(("Watchlist added: %s (%d items)."):format(name, #A:WatchlistItems(name))))
+      -- done: the box is emptied and Import put away, so a second press can't add the
+      -- same list again as "Name (2)"
+      d.code:SetText("")
+      d.code:ClearFocus()
+      d.ok:Hide()
+      d.note:SetText(FI.Tr(A.AddedText(name, #A:WatchlistItems(name))))
     elseif name == "toomany" then
       d.note:SetText(FI.Tr(IMPORT_WHY.toomany:format(A.SHARE_ITEMS_MAX)))
     else
@@ -190,7 +225,7 @@ function submitListDialog(tab)
   else
     ok, why = A:RenameWatchlist(A:ActiveWatchlist(), text)
   end
-  if ok then d:Hide() else d.note:SetText(FI.Tr(WHY[why] or "")) end
+  if ok then d:Hide() else d.note:SetText(FI.Tr(whyText(why))) end
 end
 
 local function buildListPicker(tab, side)
@@ -737,11 +772,20 @@ end
 
 -- Is the item on the list being viewed?
 function T:OnActiveList(id)
-  local active = FI.Alerts:ActiveWatchlist()
-  for _, n in ipairs(FI.Alerts:WatchlistsOf(id)) do
-    if n == active then return true end
-  end
-  return false
+  return FI.Alerts:OnWatchlist(nil, id)
+end
+
+-- /goon watch export: the Chart tab with the list's code in the Share box, selected to
+-- copy (the chat frame's text can't be copied)
+---@return boolean shown
+function T:ShareList(name)
+  if not FI.Alerts:SetActiveWatchlist(name) then return false end
+  FI.UI:Show("chart")
+  local tab = self.frame
+  if not tab or not tab.listDialog then return false end
+  if self.view ~= "Chart" then self.view = "Chart"; self:Refresh() end
+  showListDialog(tab, "share")
+  return tab.listDialog:IsShown() and true or false
 end
 
 -- the picker: each list with how many items it has, the active one picked
@@ -749,15 +793,31 @@ function T:RefreshListPicker()
   local tab = self.frame
   if not tab or not tab.listPicker then return end
   local A = FI.Alerts
-  local entries = {}
-  for i, name in ipairs(A:WatchlistNames()) do
-    entries[i] = { ("%s (%d)"):format(name, #A:WatchlistItems(name)), name }
+  local picker = tab.listPicker
+  local entries, sig, active = {}, {}, nil
+  for i, l in ipairs(A:Watchlists()) do
+    entries[i] = { ("%s (%d)"):format(l.name, l.count), l.name }
+    sig[i] = l.name .. "\n" .. l.count
+    if l.active then active = l.name end
   end
-  tab.listPicker:SetEntries(entries)
-  tab.listPicker:Select(A:ActiveWatchlist())
+  sig = table.concat(sig, "\n")
+  -- Rebuilt only when a name or a count changed, never from inside its own pick: the
+  -- game's menu is still handling the click then (Widgets.lua, W.Dropdown), and this
+  -- runs from the pick (pick, the active list changes, FI_WATCH_CHANGED, Refresh).
+  if sig ~= self.listSig then
+    if picker.picking then
+      FI:Debounce("chartLists", 0, function()
+        if T.frame and T.frame:IsVisible() then T:Refresh() end
+      end)
+    else
+      self.listSig = sig
+      picker:SetEntries(entries)
+    end
+  end
+  picker:Select(active)
   -- a dialog about one list (rename, delete, share) closes when another list is picked
   local d = tab.listDialog
-  if d and d:IsShown() and d.mode ~= "new" and d.mode ~= "import" and d.list ~= A:ActiveWatchlist() then d:Hide() end
+  if d and d:IsShown() and d.mode ~= "new" and d.mode ~= "import" and d.list ~= active then d:Hide() end
 end
 
 function T:Refresh()

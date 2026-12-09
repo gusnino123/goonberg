@@ -11,19 +11,75 @@ FI.Alerts = A
 -- realm.watchlists = { { name = "Watchlist", items = { itemID, ... } }, ... }, in the
 -- order they're shown, and its items together are the items in realm.watch.
 -- realm.activeWatchlist is the name of the list /goon watch and the Watch button add
--- to (a name, so deleting or merging lists can't point it at another list).
+-- to (a name, so deleting or merging lists can't point it at another list). It always
+-- names a list there is: it's written whenever the lists are checked.
 -- ---------------------------------------------------------------------------
 A.LIST_NAME_MAX = 32 -- letters: a list's name in the chart's side panel (214 px wide)
+A.LIST_NAME_BYTES = 128 -- and bytes: 32 letters of 4 bytes, the longest there are
+A.ITEM_ID_MAX = 2147483647
 
 -- Your watch list and alerts are your faction's auction house's (scans there set them
 -- off, FI_SCAN_DONE below), whichever market is on screen: they're set, armed and
 -- pointed against its prices, never the neutral AH's.
 local function home() return FI:Market("home") end
 
--- a list's name as it's kept and compared: no colour codes or control characters, trimmed
+-- an item ID as a list keeps it: a whole number from 1 up (/goon watch 0 gives 0)
+local function validID(id)
+  return type(id) == "number" and id >= 1 and id <= A.ITEM_ID_MAX and id == math.floor(id)
+end
+A.ValidItem = validID
+
+-- text with only whole UTF-8 letters: a stray continuation byte or a letter cut short
+-- is dropped (letters are counted by their first byte, so loose bytes would get a name
+-- of any size past the cap)
+local function validText(s)
+  if not s:find("[\128-\255]") then return s end
+  local out, i, n = {}, 1, #s
+  while i <= n do
+    local b = s:byte(i)
+    local len = b < 128 and 1 or (b >= 194 and b <= 223) and 2 or (b >= 224 and b <= 239) and 3 or (b >= 240 and b <= 244) and 4 or 0
+    local ok = len > 0 and i + len - 1 <= n
+    if ok then
+      for j = i + 1, i + len - 1 do
+        local c = s:byte(j)
+        if c < 128 or c > 191 then ok = false; break end
+      end
+    end
+    if ok then
+      out[#out + 1] = s:sub(i, i + len - 1)
+      i = i + len
+    else
+      i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
+-- spaces a name can't begin or end with, beside the plain ones: no-break space, the
+-- full-width space of Chinese text, zero-width space, byte order mark (a name of only
+-- these would look empty)
+local SPACES = { "\194\160", "\227\128\128", "\226\128\139", "\239\187\191" }
+local function trim(s)
+  while true do
+    local t = s:gsub("^%s+", ""):gsub("%s+$", "")
+    for _, sp in ipairs(SPACES) do
+      if t:sub(1, #sp) == sp then t = t:sub(#sp + 1) end
+      if #t >= #sp and t:sub(-#sp) == sp then t = t:sub(1, -#sp - 1) end
+    end
+    if t == s then return s end
+    s = t
+  end
+end
+
+-- a list's name as it's kept and compared: whole letters only, no colour codes, pipes
+-- or control characters, trimmed
 local function cleanName(name)
   if type(name) ~= "string" then return "" end
-  return (name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|", ""):gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", ""))
+  name = validText(name):gsub("%c", " ")
+  -- "||" is a pipe someone typed (an edit box gives it doubled): set aside first, so
+  -- "A||red" doesn't lose "|r" as a colour code. No pipe is kept: the game reads them.
+  name = name:gsub("||", "\1"):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|", ""):gsub("\1", "")
+  return trim(name)
 end
 
 local function nameKey(name) return cleanName(name):lower() end
@@ -37,7 +93,8 @@ local function findList(lists, name)
   end
 end
 
--- letters, not bytes: a Chinese or accented name counts each letter once
+-- letters, not bytes: a Chinese or accented name counts each letter once (on text
+-- validText has been through, so every byte belongs to a counted letter)
 local function nameLength(name)
   local n = 0
   for i = 1, #name do
@@ -45,6 +102,30 @@ local function nameLength(name)
     if b < 128 or b >= 192 then n = n + 1 end
   end
   return n
+end
+
+-- the first `letters` letters of a name, never cutting a letter in half
+local function cutLetters(name, letters)
+  local n, i = 0, 1
+  while i <= #name do
+    local b = name:byte(i)
+    if b < 128 or b >= 192 then
+      if n == letters then return name:sub(1, i - 1) end
+      n = n + 1
+    end
+    i = i + 1
+  end
+  return name
+end
+
+-- cut a name to the name length cap, never in the middle of a letter
+local function capName(name)
+  name = cutLetters(name, A.LIST_NAME_MAX)
+  return trim(name)
+end
+
+local function tooLong(name)
+  return nameLength(name) > A.LIST_NAME_MAX or #name > A.LIST_NAME_BYTES
 end
 
 local function hasItem(l, itemID)
@@ -65,42 +146,65 @@ local function removeItem(l, itemID)
   return false
 end
 
--- a saved lists table as it's kept: each list a name and a list of item IDs, names
--- unique (the same name twice, as two saved copies can give, becomes one list)
-local function tidyLists(saved)
-  local lists = {}
+local function onAnyList(lists, itemID)
+  for _, l in ipairs(lists) do if hasItem(l, itemID) then return true end end
+  return false
+end
+
+-- Joins saved lists into `lists` (and `sets`, each list's items as a set, so a long
+-- list isn't searched once per item): each list a name and item IDs, names unique (the
+-- same name twice, as two saved copies can give, becomes one list)
+local function joinLists(lists, sets, saved)
   for _, l in ipairs(saved) do
     if type(l) == "table" then
-      local name = cleanName(l.name)
+      local name = capName(cleanName(l.name))
       if name == "" then name = "Watchlist" end
       local at = findList(lists, name)
       if not at then
         lists[#lists + 1] = { name = name, items = {} }
         at = #lists
+        sets[at] = {}
       end
+      local items, seen = lists[at].items, sets[at]
       for _, id in ipairs(type(l.items) == "table" and l.items or {}) do
-        if type(id) == "number" then addItem(lists[at], id) end
+        if validID(id) and not seen[id] then
+          seen[id] = true
+          items[#items + 1] = id
+        end
       end
     end
   end
   return lists
 end
 
+local function tidyLists(saved) return joinLists({}, {}, saved) end
+
 -- two saved copies of the named lists (Markets.lua merges them at login): lists are
--- matched by name and joined, items in the first copy's order then the other's
+-- matched by name and joined, items in the first copy's order then the other's.
+-- Always a new table, so the lists are checked against realm.watch again after it.
 function A.MergeWatchlists(a, b)
-  if type(a) ~= "table" then return type(b) == "table" and b or nil end
-  if type(b) ~= "table" then return a end
-  local lists = tidyLists(a)
-  for _, l in ipairs(tidyLists(b)) do
-    local at = findList(lists, l.name)
-    if not at then
-      lists[#lists + 1] = l
-    else
-      for _, id in ipairs(l.items) do addItem(lists[at], id) end
-    end
-  end
+  if type(a) ~= "table" and type(b) ~= "table" then return nil end
+  local lists, sets = {}, {}
+  if type(a) == "table" then joinLists(lists, sets, a) end
+  if type(b) == "table" then joinLists(lists, sets, b) end
   return lists
+end
+
+---The one watchlist of a copy saved before named lists, as a list called "Watchlist":
+---oldest first, so it reads in the order things were watched
+function A.WatchlistFromWatch(watch)
+  local items = {}
+  for id in pairs(type(watch) == "table" and watch or {}) do
+    if validID(id) then items[#items + 1] = id end
+  end
+  table.sort(items, function(a, b)
+    local wa, wb = watch[a], watch[b]
+    local ta = type(wa) == "table" and wa.added or 0
+    local tb = type(wb) == "table" and wb.added or 0
+    if ta ~= tb then return ta < tb end
+    return a < b
+  end)
+  return { name = "Watchlist", items = items }
 end
 
 local function activeIndex(realm)
@@ -109,26 +213,18 @@ end
 
 -- The lists, made on first use. Before named lists there was one watchlist, realm.watch:
 -- it becomes a list called "Watchlist".
--- A login merge of two saved copies (Markets.lua) joins realm.watch item by item, so it
--- can hold items on no list: those go on the active list. An item on a list but not
--- watched leaves the lists: only an older version, which doesn't know the lists, can
--- unwatch it.
+-- Checked once a session (and again when the saved table is replaced, as the login
+-- merge does): after that every change to the lists and to realm.watch is made here,
+-- together, so reads are just reads. The check: names and item IDs as they're kept; an
+-- item on a list but not watched leaves the lists (only an older version, which doesn't
+-- know the lists, can unwatch it); a watched item on no list goes on the active one;
+-- and the active list's name is written, so it names a list there is.
+local checked = setmetatable({}, { __mode = "k" }) -- [realm] = its lists, as checked
 local function ensureLists(realm)
   local lists = realm.watchlists
+  if lists ~= nil and checked[realm] == lists then return lists end
   if type(lists) ~= "table" then
-    local items = {}
-    for id in pairs(realm.watch) do
-      if type(id) == "number" then items[#items + 1] = id end
-    end
-    -- oldest first, so the list reads in the order things were watched
-    table.sort(items, function(a, b)
-      local wa, wb = realm.watch[a], realm.watch[b]
-      local ta = type(wa) == "table" and wa.added or 0
-      local tb = type(wb) == "table" and wb.added or 0
-      if ta ~= tb then return ta < tb end
-      return a < b
-    end)
-    lists = { { name = "Watchlist", items = items } }
+    lists = { A.WatchlistFromWatch(realm.watch) }
   else
     lists = tidyLists(lists)
   end
@@ -136,20 +232,30 @@ local function ensureLists(realm)
   realm.watchlists = lists
   local listed = {}
   for _, l in ipairs(lists) do
-    for i = #l.items, 1, -1 do
-      local id = l.items[i]
-      if realm.watch[id] then listed[id] = true else table.remove(l.items, i) end
+    local kept = {}
+    for _, id in ipairs(l.items) do
+      if realm.watch[id] then
+        listed[id] = true
+        kept[#kept + 1] = id
+      end
     end
+    l.items = kept
   end
   local active = lists[activeIndex(realm)]
+  realm.activeWatchlist = active.name
   local missing = {}
   for id in pairs(realm.watch) do
-    if type(id) == "number" and not listed[id] then missing[#missing + 1] = id end
+    if validID(id) and not listed[id] then missing[#missing + 1] = id end
   end
   table.sort(missing)
-  for _, id in ipairs(missing) do addItem(active, id) end
+  for _, id in ipairs(missing) do active.items[#active.items + 1] = id end
+  checked[realm] = lists
   return lists
 end
+
+---Checks the lists against the saved data again on their next use (the tests, standing
+---in for a new session)
+function A.RecheckWatchlists() checked = setmetatable({}, { __mode = "k" }) end
 
 ---The names of your watchlists, in order
 function A:WatchlistNames()
@@ -157,6 +263,16 @@ function A:WatchlistNames()
   local names = {}
   for i, l in ipairs(ensureLists(realm)) do names[i] = l.name end
   return names
+end
+
+---Your watchlists in order, each { name, count, active }: one read for the picker
+function A:Watchlists()
+  local realm = home()
+  local lists = ensureLists(realm)
+  local active = activeIndex(realm)
+  local out = {}
+  for i, l in ipairs(lists) do out[i] = { name = l.name, count = #l.items, active = i == active } end
+  return out
 end
 
 ---The name of the watchlist /goon watch and the Watch button add to
@@ -185,6 +301,14 @@ function A:WatchlistItems(name)
   return out
 end
 
+---Is the item on the watchlist called `name` (nil: the active one)?
+function A:OnWatchlist(name, itemID)
+  local realm = home()
+  local lists = ensureLists(realm)
+  local at = name == nil and activeIndex(realm) or findList(lists, name)
+  return at ~= nil and hasItem(lists[at], itemID)
+end
+
 ---The names of the watchlists an item is on, in order
 function A:WatchlistsOf(itemID)
   local out = {}
@@ -202,7 +326,7 @@ function A:CreateWatchlist(name)
   local lists = ensureLists(realm)
   name = cleanName(name)
   if name == "" then return false, "empty" end
-  if nameLength(name) > A.LIST_NAME_MAX then return false, "long" end
+  if tooLong(name) then return false, "long" end
   if findList(lists, name) then return false, "exists" end
   lists[#lists + 1] = { name = name, items = {} }
   FI:Fire("FI_WATCH_CHANGED")
@@ -216,7 +340,7 @@ function A:RenameWatchlist(name, newName)
   if not at then return false, "missing" end
   newName = cleanName(newName)
   if newName == "" then return false, "empty" end
-  if nameLength(newName) > A.LIST_NAME_MAX then return false, "long" end
+  if tooLong(newName) then return false, "long" end
   local other = findList(lists, newName)
   if other and other ~= at then return false, "exists" end
   local wasActive = activeIndex(realm) == at
@@ -236,10 +360,12 @@ function A:DeleteWatchlist(name)
   if #lists == 1 then return false, "last" end
   local wasActive = activeIndex(realm) == at
   local gone = table.remove(lists, at)
+  local kept = {}
+  for _, l in ipairs(lists) do
+    for _, id in ipairs(l.items) do kept[id] = true end
+  end
   for _, id in ipairs(gone.items) do
-    local elsewhere = false
-    for _, l in ipairs(lists) do if hasItem(l, id) then elsewhere = true; break end end
-    if not elsewhere then realm.watch[id] = nil end
+    if not kept[id] then realm.watch[id] = nil end
   end
   if wasActive then realm.activeWatchlist = lists[math.min(at, #lists)].name end
   FI:Fire("FI_WATCH_CHANGED")
@@ -251,7 +377,7 @@ function A:AddToWatchlist(name, itemID)
   local realm = home()
   local lists = ensureLists(realm)
   local at = name == nil and activeIndex(realm) or findList(lists, name)
-  if not at or type(itemID) ~= "number" then return false end
+  if not at or not validID(itemID) then return false end
   local added = addItem(lists[at], itemID)
   if not realm.watch[itemID] then
     realm.watch[itemID] = { added = time() }
@@ -262,14 +388,16 @@ function A:AddToWatchlist(name, itemID)
 end
 
 -- Off this list only: an item on no other list stops being watched, with its alerts
+-- (and says so, as /goon unwatch does)
 function A:RemoveFromWatchlist(name, itemID)
   local realm = home()
   local lists = ensureLists(realm)
   local at = name == nil and activeIndex(realm) or findList(lists, name)
   if not at or not removeItem(lists[at], itemID) then return false end
-  local elsewhere = false
-  for _, l in ipairs(lists) do if hasItem(l, itemID) then elsewhere = true; break end end
-  if not elsewhere then realm.watch[itemID] = nil end
+  if not onAnyList(lists, itemID) and realm.watch[itemID] then
+    realm.watch[itemID] = nil
+    FI:Print("Stopped watching %s.", FI:ItemName(itemID))
+  end
   FI:Fire("FI_WATCH_CHANGED")
   return true
 end
@@ -283,45 +411,38 @@ end
 -- ---------------------------------------------------------------------------
 A.SHARE_VERSION = 1
 A.SHARE_ITEMS_MAX = 1000 -- items in one code
-A.SHARE_ID_MAX = 2147483647
+A.SHARE_ID_MAX = A.ITEM_ID_MAX
 A.SHARE_CODE_MAX = 16000 -- characters in one code
 
--- a short check of a text: polynomial hash, 5 base-36 characters
+-- a short check of a text: polynomial hash, 5 base-36 characters. The modulus is a
+-- prime (the largest under 36^5) and 131 is a primitive root of it, so every character
+-- counts wherever it is: two changes only cancel out 60 million characters apart.
+-- (33 and 36^5 share the factor 3: characters more than 10 from the end barely counted.)
+local CHECK_MOD, CHECK_MUL = 60466169, 131
 local function checksum(s)
   local h = 5381
   for i = 1, #s do
-    h = (h * 33 + s:byte(i)) % 60466176 -- 36^5
+    h = (h * CHECK_MUL + s:byte(i)) % CHECK_MOD
   end
   local c = FI.Sync.b36(h)
   return ("00000" .. c):sub(-5)
 end
 
----A watchlist (nil: the active one) as a share code, or nil when there's no such list
+---A watchlist (nil: the active one) as a share code
+---@return string? code
+---@return string? why  "missing", or "toomany" for a list of more items than one code takes
 function A:ExportWatchlist(name)
   local realm = home()
   local lists = ensureLists(realm)
   local at = name == nil and activeIndex(realm) or findList(lists, name)
-  if not at then return nil end
+  if not at then return nil, "missing" end
   local l = lists[at]
+  if #l.items > A.SHARE_ITEMS_MAX then return nil, "toomany" end
   local ids = {}
   for i, id in ipairs(l.items) do ids[i] = FI.Sync.b36(id) end
   local v = tostring(A.SHARE_VERSION)
   local rest = table.concat(ids, ",") .. ":" .. l.name
   return "GTWL" .. v .. ":" .. checksum(v .. ":" .. rest) .. ":" .. rest
-end
-
--- the first `letters` letters of a name, never cutting a letter in half
-local function cutLetters(name, letters)
-  local n, i = 0, 1
-  while i <= #name do
-    local b = name:byte(i)
-    if b < 128 or b >= 192 then
-      if n == letters then return name:sub(1, i - 1) end
-      n = n + 1
-    end
-    i = i + 1
-  end
-  return name
 end
 
 -- a name no list has yet: "Flips", else "Flips (2)", "Flips (3)"... (cut to the name
@@ -331,34 +452,28 @@ local function freeName(lists, name)
   local n = 2
   while true do
     local suffix = " (" .. n .. ")"
-    local base = name
-    base = cutLetters(base, A.LIST_NAME_MAX - #suffix)
-    base = base:gsub("%s+$", "")
+    local base = trim(cutLetters(name, A.LIST_NAME_MAX - #suffix))
     local candidate = base .. suffix
     if not findList(lists, candidate) then return candidate end
     n = n + 1
   end
 end
 
--- cut a name to the name length cap, never in the middle of a letter
-local function capName(name)
-  name = cutLetters(name, A.LIST_NAME_MAX)
-  return (name:gsub("%s+$", ""))
-end
-
 ---Adds a shared watchlist as a new list. The code is someone else's text: anything
 ---malformed, changed or of an unknown version is refused, and nothing is added.
 ---Items not watched yet are watched, without alerts; items already watched keep theirs.
 ---@return boolean ok
----@return string nameOrWhy  the new list's name, or "bad", "version", "changed", "toomany" or "empty"
+---@return string nameOrWhy  the new list's name, or "bad", "version" (a newer version's code), "changed", "toomany" or "empty"
 function A:ImportWatchlist(code)
   if type(code) ~= "string" or #code > A.SHARE_CODE_MAX then return false, "bad" end
   -- (spaces and line breaks around the code)
   code = code:gsub("^%s+", ""):gsub("%s+$", "")
   local prefix, version, check, body = code:match("^(%a+)(%d+):(%w+):(.*)$")
   if not prefix or prefix:upper() ~= "GTWL" then return false, "bad" end
-  if tonumber(version) ~= A.SHARE_VERSION then return false, "version" end
-  if checksum(version .. ":" .. body):lower() ~= check:lower() then return false, "changed" end
+  version = tonumber(version)
+  -- (only a higher number is a newer version's: 0 or nonsense is just not a code)
+  if version ~= A.SHARE_VERSION then return false, (version and version > A.SHARE_VERSION) and "version" or "bad" end
+  if checksum(tostring(version) .. ":" .. body):lower() ~= check:lower() then return false, "changed" end
   local idsText, name = body:match("^([^:]*):(.*)$")
   if not idsText then return false, "bad" end
   name = capName(cleanName(name))
@@ -368,7 +483,7 @@ function A:ImportWatchlist(code)
     for token in (idsText .. ","):gmatch("([^,]*),") do
       if not token:match("^%w+$") then return false, "bad" end
       local id = FI.Sync.n36(token)
-      if not id or id ~= math.floor(id) or id < 1 or id > A.SHARE_ID_MAX then return false, "bad" end
+      if not id or not validID(id) then return false, "bad" end
       if not seen[id] then
         seen[id] = true
         ids[#ids + 1] = id
@@ -387,35 +502,58 @@ function A:ImportWatchlist(code)
   return true, name
 end
 
--- /goon watch export [<list>]: the code on its own chat line, to copy
+---"Watchlist added: Flips (3 items)."
+function A.AddedText(name, count)
+  if count == 1 then return ("Watchlist added: %s (1 item)."):format(name) end
+  return ("Watchlist added: %s (%d items)."):format(name, count)
+end
+
+-- /goon watch export [<list>]: the chat frame's text can't be copied, so the code is
+-- shown in the Chart tab's Share box (selected, for Ctrl+C). Only without the window
+-- (it couldn't be built) is the code printed.
 function A:ExportCommand(name)
   name = cleanName(name)
   local realm = home()
   local lists = ensureLists(realm)
   local at = name ~= "" and findList(lists, name) or (name == "" and activeIndex(realm) or nil)
   if not at then return FI:Print("There's no watchlist called %s.", name) end
-  local code = self:ExportWatchlist(lists[at].name)
-  FI:Print("Code for the watchlist %s. Copy the next line and paste it to someone:", lists[at].name)
+  local listName = lists[at].name
+  local code, why = self:ExportWatchlist(listName)
+  if not code then
+    if why == "toomany" then return FI:Print("The watchlist %s has more than %d items: too many for one code.", listName, A.SHARE_ITEMS_MAX) end
+    return FI:Print("There's no watchlist called %s.", listName)
+  end
+  local T = FI.ChartTab
+  if T and T.ShareList then
+    local ok, shown = pcall(T.ShareList, T, listName)
+    if ok and shown then return end
+  end
+  FI:Print("Code for the watchlist %s. Copy the next line and paste it to someone:", listName)
   DEFAULT_CHAT_FRAME:AddMessage(code)
 end
 
--- /goon watch import <code>
+-- /goon watch import <code>. A chat line takes 255 characters, about 55 items' worth
+-- of code: longer ones go in the Chart tab's Import box.
 function A:ImportCommand(code)
   if not code or code:gsub("%s", "") == "" then
-    return FI:Print("Paste a watchlist code after it: /goon watch import GTWL1:...")
+    FI:Print("Paste a watchlist code after it: /goon watch import GTWL1:...")
+    return FI:Print("A long code doesn't fit on a chat line: paste it into Import under the Chart tab's watchlist instead.")
   end
   local ok, name = self:ImportWatchlist(code)
-  if ok then return FI:Print("Watchlist added: %s (%d items).", name, #self:WatchlistItems(name)) end
+  if ok then return FI:Print(A.AddedText(name, #self:WatchlistItems(name))) end
   if name == "version" then
     FI:Print("That watchlist code is from a newer Goonberg Terminal. Update to import it.")
   elseif name == "toomany" then
     FI:Print("That watchlist code has more than %d items.", A.SHARE_ITEMS_MAX)
   else
     FI:Print("That isn't a working watchlist code: it may be cut off or changed. Copy the whole code again.")
+    FI:Print("A long code doesn't fit on a chat line: paste it into Import under the Chart tab's watchlist instead.")
   end
 end
 
+---@return boolean ok  false for something that isn't an item ID
 function A:Watch(itemID)
+  if not validID(itemID) then return false end
   local realm = home()
   local lists = ensureLists(realm)
   local added = addItem(lists[activeIndex(realm)], itemID)
@@ -426,6 +564,7 @@ function A:Watch(itemID)
   elseif added then
     FI:Fire("FI_WATCH_CHANGED")
   end
+  return true
 end
 
 function A:Unwatch(itemID)

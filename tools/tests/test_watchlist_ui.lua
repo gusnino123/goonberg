@@ -181,8 +181,14 @@ local code = A:ExportWatchlist("Ores")
 click(tab.listImport)
 d.code:SetText(code)
 click(d.ok)
-assert(d:IsShown() and d.note.text == "Watchlist added: Ores (2) (1 items).", tostring(d.note.text))
+assert(d:IsShown() and d.note.text == "Watchlist added: Ores (2) (1 item).", tostring(d.note.text))
 assert(A:ActiveWatchlist() == "Ores (2)")
+-- done: the box is emptied and Import put away, so a second press can't add "Ores (3)"
+assert(d.code:GetText() == "" and not d.ok:IsShown(), "import put away after success")
+assert(join(A:WatchlistNames()) == "Watchlist,Ores,Ores (2)", join(A:WatchlistNames()))
+click(d.cancel)
+click(tab.listImport)
+assert(d.ok:IsShown(), "Import is back when the panel is opened again")
 d.code:SetText(code:sub(1, -3))
 click(d.ok)
 assert(d.note.text == "That isn't a working watchlist code: it may be cut off or changed. Copy the whole code again.", tostring(d.note.text))
@@ -199,5 +205,33 @@ click(tab.listRename)
 assert(d:IsShown())
 tab.listPicker.scripts.OnPick("Watchlist")
 assert(not d:IsShown(), "dialog for the old list closed")
+
+-- a name too long: the cap in the message is the one the lists use
+click(tab.listNew)
+d.box:SetText(string.rep("n", 40))
+click(d.ok)
+assert(d.note.text == ("That name is too long: %d letters at most."):format(A.LIST_NAME_MAX), tostring(d.note.text))
+click(d.cancel)
+
+-- a list with more items than one code takes: Share says so, with no code to copy
+A:CreateWatchlist("Huge")
+for i = 1, A.SHARE_ITEMS_MAX + 1 do A:AddToWatchlist("Huge", 90000 + i) end
+A:SetActiveWatchlist("Huge")
+click(tab.listShare)
+assert(d:IsShown() and d.code:GetText() == "" and not d.ok:IsShown())
+assert(d.note.text:find("too many for one code", 1, true), tostring(d.note.text))
+click(d.cancel)
+A:DeleteWatchlist("Huge")
+
+-- /goon watch export opens Share on that list
+fi.UI = { Show = function() end }
+assert(T:ShareList("Ores") == true)
+assert(d:IsShown() and d.mode == "share" and A:ActiveWatchlist() == "Ores" and d.code:GetText() == A:ExportWatchlist("Ores"))
+assert(T:ShareList("Nope") == false)
+click(d.cancel)
+
+-- the panel: opaque (the window's colour, not the see-through panel colour), above the
+-- list's scrollbar, and its name box isn't one shift-clicked item links go into
+assert(d.widget == "Box")
 
 print("ok")

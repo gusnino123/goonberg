@@ -149,13 +149,25 @@ local names, items = {}, {}
 for i, l in ipairs(merged) do names[i] = l.name; items[i] = l.name .. ": " .. join(l.items) end
 assert(join(names) == "Watchlist,Ores,Herbs", join(names))
 assert(join(items) == "Watchlist: 1,2,5,Ores: 3,Herbs: 4", join(items))
-assert(A.MergeWatchlists(nil, merged) == merged and A.MergeWatchlists(merged, nil) == merged)
+-- one copy without lists: the other's, as a new table (so they're checked against
+-- realm.watch again), and nothing at all from two copies without
+local function flat(lists)
+  local out = {}
+  for i, l in ipairs(lists) do out[i] = l.name .. ": " .. join(l.items) end
+  return join(out)
+end
+local alone = A.MergeWatchlists(nil, merged)
+assert(alone ~= merged and flat(alone) == flat(merged), flat(alone))
+alone = A.MergeWatchlists(merged, nil)
+assert(alone ~= merged and flat(alone) == flat(merged), flat(alone))
+assert(A.MergeWatchlists(nil, nil) == nil)
 
 -- the older copy never had named lists: its watched items are on no list, and go on
 -- the active list the next time the lists are read
 home.watchlists = { { name = "Watchlist", items = { 2592 } }, { name = "Second", items = { 4306 } } }
 home.activeWatchlist = "Second"
 home.watch = { [2592] = { added = 1 }, [4306] = { added = 2 }, [2770] = { added = 3, below = 5 } }
+A.RecheckWatchlists() -- (a new session: the saved data was changed from outside)
 assert(join(A:WatchlistItems("Second")) == "4306,2770", join(A:WatchlistItems("Second")))
 assert(home.watch[2770].below == 5)
 same("merged copies")
@@ -163,7 +175,100 @@ same("merged copies")
 -- an older version of the add-on unwatched an item: it's off realm.watch, so it leaves
 -- the lists too
 home.watch[4306] = nil
+A.RecheckWatchlists()
 assert(join(A:WatchlistItems("Second")) == "2770", join(A:WatchlistItems("Second")))
 same("unwatched by an older version")
+
+-- --- the lists are checked once a session, not on every read ------------------------
+-- (five 1,000-item lists took 42 ms a read when every read rebuilt them)
+local big = {}
+home.watch = {}
+for n = 1, 5 do
+  local items = {}
+  for i = 1, 1000 do
+    local id = n * 10000 + i
+    items[i] = id
+    home.watch[id] = { added = i }
+  end
+  -- (and every item twice, as two saved copies joined can leave them)
+  for i = 1, 1000 do items[1000 + i] = items[i] end
+  big[n] = { name = "Big " .. n, items = items }
+end
+home.watchlists, home.activeWatchlist = big, nil
+A.RecheckWatchlists()
+assert(#A:WatchlistItems("Big 3") == 1000, "duplicates dropped: " .. #A:WatchlistItems("Big 3"))
+local kept = home.watchlists
+assert(kept ~= big, "checked into a table of its own")
+local items3 = kept[3].items
+for _ = 1, 50 do
+  A:WatchlistNames(); A:ActiveWatchlist(); A:Watchlists(); A:OnWatchlist(nil, 10001); A:WatchlistsOf(30001)
+end
+assert(home.watchlists == kept and kept[3].items == items3, "reads don't rebuild the lists")
+assert(A:AddToWatchlist("Big 3", 77) and home.watchlists == kept and #kept[3].items == 1001)
+same("big lists")
+local sum = A:Watchlists()
+assert(#sum == 5 and sum[3].name == "Big 3" and sum[3].count == 1001 and sum[1].active and not sum[3].active)
+assert(A:OnWatchlist("Big 3", 77) and not A:OnWatchlist("Big 2", 77) and not A:OnWatchlist("Nope", 77))
+
+-- --- the active list is always written, and names a list there is ---------------------
+assert(home.activeWatchlist == "Big 1", "written on the first check: " .. tostring(home.activeWatchlist))
+home.watchlists = { { name = "One", items = {} }, { name = "Two", items = {} } }
+home.activeWatchlist, home.watch = "Gone", {}
+A.RecheckWatchlists()
+assert(A:ActiveWatchlist() == "One" and home.activeWatchlist == "One", tostring(home.activeWatchlist))
+-- a list of the stale name made later isn't suddenly the active one
+assert(A:CreateWatchlist("Gone"))
+assert(A:ActiveWatchlist() == "One", A:ActiveWatchlist())
+
+-- --- item IDs: whole numbers from 1 up -------------------------------------------------
+printed = {}
+assert(A:Watch(0) == false and A:Watch(-5) == false and A:Watch(1.5) == false and A:Watch("12") == false)
+assert(not A:AddToWatchlist("One", 0) and not A:AddToWatchlist("One", 2.5) and not A:AddToWatchlist("One", 2 ^ 40))
+assert(#printed == 0 and next(home.watch) == nil and #A:WatchlistItems("One") == 0, "nothing watched")
+-- and what a saved copy holds that isn't one is dropped
+home.watchlists = { { name = "One", items = { 0, 5, "x", 5.5, 6, -1 } } }
+home.watch = { [5] = { added = 1 }, [6] = { added = 2 }, [0] = { added = 3 } }
+A.RecheckWatchlists()
+assert(join(A:WatchlistItems("One")) == "5,6", join(A:WatchlistItems("One")))
+
+-- --- off its last list from the side panel: says so, as /goon unwatch does -------------
+assert(A:CreateWatchlist("Two") and A:AddToWatchlist("Two", 5))
+printed = {}
+assert(A:RemoveFromWatchlist("One", 5))
+assert(#printed == 0 and A:IsWatched(5), "still on Two: nothing to say")
+assert(A:RemoveFromWatchlist("Two", 5))
+assert(#printed == 1 and printed[1] == "Stopped watching Item 5.", join(printed))
+assert(not A:IsWatched(5))
+
+-- --- names: whole letters, a byte cap, typed pipes, spaces that aren't the plain one ---
+home.watchlists, home.watch = { { name = "Watchlist", items = {} } }, {}
+A.RecheckWatchlists()
+-- continuation bytes alone aren't letters: they don't get a name past the cap
+ok, why = A:CreateWatchlist("A" .. string.rep("\128", 15000))
+assert(ok and join(A:WatchlistNames()) == "Watchlist,A", join(A:WatchlistNames()))
+ok, why = A:CreateWatchlist(string.rep("\228\184\173", 33))
+assert(not ok and why == "long", tostring(why))
+assert(A:CreateWatchlist(string.rep("\228\184\173", 32)))
+-- a letter cut short is dropped, not kept as half a letter
+assert(A:CreateWatchlist("Caf\195"))
+assert(A:WatchlistNames()[4] == "Caf", A:WatchlistNames()[4])
+for _, name in ipairs(A:WatchlistNames()) do assert(#name <= A.LIST_NAME_BYTES, #name) end
+-- "||" is a typed pipe: "A||red" isn't "A" + the colour code "|r" + "ed"
+assert(A:CreateWatchlist("B||red"))
+assert(A:WatchlistNames()[5] == "Bred", A:WatchlistNames()[5])
+assert(A:CreateWatchlist("|cff00ff00Green|r tea"))
+assert(A:WatchlistNames()[6] == "Green tea", A:WatchlistNames()[6])
+-- only no-break or full-width spaces: empty
+ok, why = A:CreateWatchlist("\194\160\194\160")
+assert(not ok and why == "empty", tostring(why))
+ok, why = A:CreateWatchlist(" \227\128\128 \226\128\139")
+assert(not ok and why == "empty", tostring(why))
+-- and trimmed off the ends, kept inside
+assert(A:CreateWatchlist("\227\128\128\228\184\173\227\128\128\230\150\135\194\160"))
+assert(A:WatchlistNames()[7] == "\228\184\173\227\128\128\230\150\135", A:WatchlistNames()[7])
+-- a saved copy's oversized name is cut to the cap
+home.watchlists = { { name = string.rep("y", 500), items = {} } }
+A.RecheckWatchlists()
+assert(A:WatchlistNames()[1] == string.rep("y", 32))
 
 print("ok")

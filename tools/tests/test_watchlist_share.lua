@@ -19,7 +19,7 @@ local function count() return #A:WatchlistNames() end
 local function resign(version, rest)
   local h = 5381
   local s = version .. ":" .. rest
-  for i = 1, #s do h = (h * 33 + s:byte(i)) % 60466176 end
+  for i = 1, #s do h = (h * 131 + s:byte(i)) % 60466169 end
   return "GTWL" .. version .. ":" .. ("00000" .. fi.Sync.b36(h)):sub(-5) .. ":" .. rest
 end
 
@@ -28,7 +28,8 @@ A:CreateWatchlist("Flips: ore, herbs")
 for _, id in ipairs({ 2589, 2592, 2770, 123456 }) do A:AddToWatchlist("Flips: ore, herbs", id) end
 local code = A:ExportWatchlist("Flips: ore, herbs")
 assert(code:match("^GTWL1:%w%w%w%w%w:1zx,200,24y,2n9c:Flips: ore, herbs$"), code)
-assert(A:ExportWatchlist("Nope") == nil)
+local none, whyNone = A:ExportWatchlist("Nope")
+assert(none == nil and whyNone == "missing")
 local ok, name = A:ImportWatchlist(code)
 assert(ok and name == "Flips: ore, herbs (2)", tostring(name))
 assert(join(A:WatchlistItems(name)) == "2589,2592,2770,123456", join(A:WatchlistItems(name)))
@@ -71,9 +72,17 @@ A:ImportWatchlist(code)
 assert(home.watch[2770] and home.watch[2770].below == nil and home.watch[2770].above == nil)
 
 -- --- tampered, truncated --------------------------------------------------------------
+-- a refused code adds nothing: no list, no watched item
+local function watchedCount()
+  local n = 0
+  for _ in pairs(home.watch) do n = n + 1 end
+  return n
+end
+local before, beforeWatched = count(), watchedCount()
 local function refused(c, why)
   local ok2, got = A:ImportWatchlist(c)
   assert(not ok2 and got == why, tostring(c) .. " -> " .. tostring(ok2) .. ", " .. tostring(got))
+  assert(count() == before and watchedCount() == beforeWatched, "a refused code adds nothing: " .. tostring(c))
 end
 refused(code:sub(1, -3), "changed")                       -- cut off at the end
 refused(code:sub(5), "bad")                               -- cut off at the front
@@ -84,9 +93,42 @@ refused("hello", "bad")
 refused("", "bad")
 refused(nil, "bad")
 refused(resign("1", "1zx"), "bad")                        -- no name part
--- wrong version
+-- a newer version's code says so; any other number is just not a code
 refused(resign("2", "1zx:Future"), "version")
+refused(resign("17", "1zx:Future"), "version")
 refused(code:gsub("^GTWL1", "GTWL2"), "version")          -- another version
+refused(resign("0", "1zx:Zero"), "bad")
+refused(resign("00", "1zx:Zero"), "bad")
+-- two changes that cancelled out in the old checksum (h * 33 mod 36^5: characters more
+-- than 10 from the end only counted mod 1024): +1 on one character, -1 on the one 32
+-- places later. A long code, so both are far from the end.
+do
+  local many = {}
+  for i = 1, 60 do many[i] = fi.Sync.b36(40000 + i) end
+  local good = resign("1", table.concat(many, ",") .. ":Sixty")
+  local okGood = A:ImportWatchlist(good)
+  assert(okGood)
+  before, beforeWatched = count(), watchedCount()
+  local swapped = 0
+  for at = 20, #good - 80 do
+    local a, b = good:sub(at, at), good:sub(at + 32, at + 32)
+    -- (characters that stay base-36 digits: the code stays well-formed)
+    if a:match("[0-8a-y]") and b:match("[1-9b-z]") then
+      local bad = good:sub(1, at - 1) .. string.char(a:byte() + 1) .. good:sub(at + 1, at + 31)
+        .. string.char(b:byte() - 1) .. good:sub(at + 33)
+      refused(bad, "changed")
+      swapped = swapped + 1
+    end
+  end
+  assert(swapped > 20, "pairs tried: " .. swapped)
+  -- and any one character changed, anywhere in the items
+  for at = 13, #good - 6 do
+    local c = good:sub(at, at)
+    if c:match("[0-8]") then
+      refused(good:sub(1, at - 1) .. string.char(c:byte() + 1) .. good:sub(at + 1), "changed")
+    end
+  end
+end
 -- bad item IDs in a well-formed, correctly signed code
 refused(resign("1", "0:Zero"), "bad")
 refused(resign("1", "-1:Minus"), "bad")
@@ -100,9 +142,15 @@ for i = 1, 1000 do ids[i] = fi.Sync.b36(1000 + i) end
 ok, name = A:ImportWatchlist(resign("1", table.concat(ids, ",") .. ":Thousand"))
 assert(ok, tostring(name))
 ids[1001] = fi.Sync.b36(5000)
+before, beforeWatched = count(), watchedCount()
 refused(resign("1", table.concat(ids, ",") .. ":TooMany"), "toomany")
 refused("GTWL1:aaaaa:" .. string.rep("1,", 20000) .. ":Huge", "bad")
-local before = count()
+-- a list of more items than a code takes isn't exported as a code nobody can import
+A:CreateWatchlist("Over")
+for i = 1, 1001 do A:AddToWatchlist("Over", 70000 + i) end
+local over, whyOver = A:ExportWatchlist("Over")
+assert(over == nil and whyOver == "toomany", tostring(whyOver))
+A:DeleteWatchlist("Over")
 
 -- --- hostile names ----------------------------------------------------------------------
 ok, name = A:ImportWatchlist(resign("1", "1zx:|cffff0000Evil|r|Hitem:1|h"))
@@ -111,6 +159,16 @@ ok, name = A:ImportWatchlist(resign("1", "1zx:Tab\there"))
 assert(ok and not name:find("%c"), tostring(name))
 ok, name = A:ImportWatchlist(resign("1", "1zx:" .. string.rep("N", 80)))
 assert(ok and #name == 32, tostring(name))
+-- a signed code with a 15,000-byte name of loose continuation bytes (each no letter, so
+-- once past the 32-letter cap): the bytes are dropped
+ok, name = A:ImportWatchlist(resign("1", "1zx:Pad" .. string.rep("\128", 15000)))
+assert(ok and name == "Pad", ("%s (%d bytes)"):format(tostring(ok), #tostring(name)))
+ok, name = A:ImportWatchlist(resign("1", "1zx:" .. string.rep("\240\159\152\128", 40)))
+assert(ok and #name == 32 * 4, #name) -- 40 four-byte letters: cut to 32
+for _, n in ipairs(A:WatchlistNames()) do assert(#n <= A.LIST_NAME_BYTES, n) end
+-- only spaces of other kinds: no name
+before, beforeWatched = count(), watchedCount()
+refused(resign("1", "1zx:\194\160\227\128\128"), "empty")
 -- duplicates in the code: one entry
 ok, name = A:ImportWatchlist(resign("1", "1zx,1zx,200:Dupes"))
 assert(ok and join(A:WatchlistItems(name)) == "2589,2592", join(A:WatchlistItems(name)))
@@ -127,9 +185,21 @@ fi.ItemLink = function() return nil end
 fi.ItemName = function(_, id) return "Item " .. id end
 local slash = fi_env.SlashCmdList.GOONBERG
 chat, printed = {}, {}
+-- the code goes to the Chart tab's Share box (chat text can't be copied)...
+local shared = {}
+fi.ChartTab = { ShareList = function(_, list) shared[#shared + 1] = list; return true end }
+slash("watch export empty")
+assert(shared[1] == "Empty" and #chat == 0 and #printed == 0, tostring(shared[1]))
+-- ...and is printed only when there's no window to show it in
+fi.ChartTab = { ShareList = function() return false end }
 slash("watch export empty")
 assert(chat[1] == A:ExportWatchlist("Empty"), tostring(chat[1]))
 assert(printed[1] == "Code for the watchlist Empty. Copy the next line and paste it to someone:", tostring(printed[1]))
+fi.ChartTab = { ShareList = function() error("window broken") end }
+chat, printed = {}, {}
+slash("watch export empty")
+assert(chat[1] == A:ExportWatchlist("Empty"))
+fi.ChartTab = nil
 chat, printed = {}, {}
 slash("watch export Nope")
 assert(#chat == 0 and printed[1] == "There's no watchlist called Nope.", tostring(printed[1]))
@@ -139,6 +209,26 @@ assert(printed[1] == "Watchlist added: Empty (3) (0 items).", tostring(printed[1
 printed = {}
 slash("watch import")
 assert(printed[1] == "Paste a watchlist code after it: /goon watch import GTWL1:...", tostring(printed[1]))
+assert(printed[2]:find("Import under the Chart tab", 1, true), tostring(printed[2]))
+-- one item: "1 item"
+A:CreateWatchlist("Solo")
+A:AddToWatchlist("Solo", 4141)
+printed = {}
+slash("watch import " .. A:ExportWatchlist("Solo"))
+assert(printed[1] == "Watchlist added: Solo (2) (1 item).", tostring(printed[1]))
+-- a code cut off by the chat line (255 characters): says where long codes go
+A:CreateWatchlist("Sixty")
+for i = 1, 60 do A:AddToWatchlist("Sixty", 50000 + i) end
+local longCode = A:ExportWatchlist("Sixty")
+assert(#("/goon watch import " .. longCode) > 255, #longCode)
+printed = {}
+slash(("watch import " .. longCode):sub(1, 255 - #"/goon "))
+assert(printed[1]:find("isn't a working watchlist code", 1, true) and printed[2]:find("Import under the Chart tab", 1, true), join(printed))
+-- /goon watch 0 isn't an item (FindItem gives back any number typed)
+printed = {}
+slash("watch 0")
+assert(printed[1]:find("Couldn't find that item", 1, true) and not A:IsWatched(0), tostring(printed[1]))
+assert(not join(A:WatchlistItems()):find("^0,") and join(A:WatchlistItems()) ~= "0")
 -- /goon watch <item> is as before
 slash("watch 4242")
 assert(A:IsWatched(4242))
