@@ -396,6 +396,46 @@ function D:Value(itemID, maxAge, memo)
   return value, complete, parts
 end
 
+-- /goon de: what an item disenchants into, the chance of each and what it's worth, in chat
+local function printReport(itemID)
+  local v, complete, parts = D:Value(itemID, D.LAST_KNOWN)
+  if not parts then return FI:Print("%s can't be disenchanted.", FI:ItemName(itemID)) end
+  FI:Print("%s disenchants for about %s%s:", FI:ItemLink(itemID) or FI:ItemName(itemID), FI.Money(v or 0), complete and "" or " (some materials not priced yet)")
+  for _, p in ipairs(parts) do
+    local pct = p.chance < 0.01 and ("%.1f"):format(p.chance * 100) or tostring(math.floor(p.chance * 100 + 0.5))
+    local qty = p.qty % 1 == 0 and tostring(p.qty) or ("%.1f"):format(p.qty)
+    local age = p.t and time() - p.t > 86400 and (" (price from " .. FI.Ago(p.t) .. ")") or ""
+    DEFAULT_CHAT_FRAME:AddMessage(("   %s%%  %s x%s  %s%s%s"):format(pct, FI:ItemName(p.id), qty, p.price and FI.Money(p.price * p.qty) or "never priced", p.converted and " (as 3:1 essence)" or "", age))
+  end
+  local n = D:Samples(itemID)
+  DEFAULT_CHAT_FRAME:AddMessage(n > 0 and ("   Odds: the disenchanting table plus %d of your own disenchants of this kind of gear."):format(n)
+    or "   Odds: the disenchanting table (your own disenchants refine them).")
+end
+
+-- The game may not have loaded the item yet this session (its quality and level are
+-- needed). Then this waits for it, instead of saying it can't be disenchanted. If it
+-- hasn't loaded after LOAD_WAIT seconds (no callback came), it says it's still loading.
+-- One wait per item: asking again while it waits adds nothing, the wait reports once.
+local LOAD_WAIT = 5
+local waitingFor = {} -- itemID -> this wait (a fresh table each time)
+---@param itemID integer
+function D:Report(itemID)
+  local _, known = self:Band(itemID)
+  if known or not (Item and Item.CreateFromItemID) then return printReport(itemID) end
+  if waitingFor[itemID] then return end
+  local wait = {}
+  waitingFor[itemID] = wait
+  local function report()
+    if waitingFor[itemID] ~= wait then return end -- (already reported)
+    waitingFor[itemID] = nil
+    local _, loaded = D:Band(itemID)
+    if loaded then return printReport(itemID) end
+    FI:Print("The game is still loading %s: try again in a moment.", FI:ItemName(itemID))
+  end
+  Item:CreateFromItemID(itemID):ContinueOnItemLoad(report)
+  C_Timer.After(LOAD_WAIT, report)
+end
+
 -- How far one disenchant's value swings from the average (standard deviation in
 -- copper, before the AH cut). Each disenchant gives one kind of material, and an
 -- amount like "2-5" varies about 30% around its average.
