@@ -45,6 +45,14 @@ fi.Widgets = setmetatable({}, { __index = function(_, name)
   end
 end })
 local home = { items = {}, watch = {} }
+-- a share code is data: it never goes through the translator (in another language a
+-- list name that reads like a text with parts, "%s for %s", could be rewritten, and the
+-- code would no longer match its checksum)
+local translatedCodes = 0
+function fi.Tr(s)
+  if type(s) == "string" and s:find("^GTWL%d") then translatedCodes = translatedCodes + 1; return "TRANSLATED" end
+  return s
+end
 fi.load("History")
 fi.load("Core")
 fi.load("Sync")
@@ -170,7 +178,7 @@ click(d.cancel)
 
 -- Share: the code of the list being viewed
 click(tab.listShare)
-assert(d:IsShown() and d.code:GetText() == A:ExportWatchlist("Watchlist"))
+assert(d:IsShown() and d.codeBox:GetText() == A:ExportWatchlist("Watchlist"))
 assert(d.note.text == "Ctrl+A then Ctrl+C to copy, then paste it to someone.")
 click(d.cancel)
 
@@ -179,23 +187,23 @@ A:CreateWatchlist("Ores")
 A:AddToWatchlist("Ores", 2772)
 local code = A:ExportWatchlist("Ores")
 click(tab.listImport)
-d.code:SetText(code)
+d.codeBox:SetText(code)
 click(d.ok)
 assert(d:IsShown() and d.note.text == "Watchlist added: Ores (2) (1 item).", tostring(d.note.text))
 assert(A:ActiveWatchlist() == "Ores (2)")
 -- done: the box is emptied and Import put away, so a second press can't add "Ores (3)"
-assert(d.code:GetText() == "" and not d.ok:IsShown(), "import put away after success")
+assert(d.codeBox:GetText() == "" and not d.ok:IsShown(), "import put away after success")
 assert(join(A:WatchlistNames()) == "Watchlist,Ores,Ores (2)", join(A:WatchlistNames()))
 click(d.cancel)
 click(tab.listImport)
 assert(d.ok:IsShown(), "Import is back when the panel is opened again")
-d.code:SetText(code:sub(1, -3))
+d.codeBox:SetText(code:sub(1, -3))
 click(d.ok)
 assert(d.note.text == "That isn't a working watchlist code: it may be cut off or changed. Copy the whole code again.", tostring(d.note.text))
-d.code:SetText("")
+d.codeBox:SetText("")
 click(d.ok)
 assert(d.note.text == "That isn't a working watchlist code: it may be cut off or changed. Copy the whole code again.", tostring(d.note.text))
-d.code:SetText((code:gsub("^GTWL1", "GTWL2")))
+d.codeBox:SetText((code:gsub("^GTWL1", "GTWL2")))
 click(d.ok)
 assert(d.note.text == "That watchlist code is from a newer Goonberg Terminal. Update to import it.", tostring(d.note.text))
 click(d.cancel)
@@ -218,20 +226,32 @@ A:CreateWatchlist("Huge")
 for i = 1, A.SHARE_ITEMS_MAX + 1 do A:AddToWatchlist("Huge", 90000 + i) end
 A:SetActiveWatchlist("Huge")
 click(tab.listShare)
-assert(d:IsShown() and d.code:GetText() == "" and not d.ok:IsShown())
+assert(d:IsShown() and d.codeBox:GetText() == "" and not d.ok:IsShown())
 assert(d.note.text:find("too many for one code", 1, true), tostring(d.note.text))
 click(d.cancel)
 A:DeleteWatchlist("Huge")
 
+-- Share shows exactly the list's code, whatever its name looks like to the translator
+A:CreateWatchlist("%s for %s")
+A:AddToWatchlist("%s for %s", 2589)
+A:SetActiveWatchlist("%s for %s")
+click(tab.listShare)
+assert(d.codeBox:GetText() == A:ExportWatchlist("%s for %s"), d.codeBox:GetText())
+assert(select(2, A:ImportWatchlist(d.codeBox:GetText())) == "%s for %s (2)")
+click(d.cancel)
+A:DeleteWatchlist("%s for %s (2)")
+A:DeleteWatchlist("%s for %s")
+
 -- /goon watch export opens Share on that list
 fi.UI = { Show = function() end }
 assert(T:ShareList("Ores") == true)
-assert(d:IsShown() and d.mode == "share" and A:ActiveWatchlist() == "Ores" and d.code:GetText() == A:ExportWatchlist("Ores"))
+assert(d:IsShown() and d.mode == "share" and A:ActiveWatchlist() == "Ores" and d.codeBox:GetText() == A:ExportWatchlist("Ores"))
 assert(T:ShareList("Nope") == false)
 click(d.cancel)
 
 -- the panel: opaque (the window's colour, not the see-through panel colour), above the
 -- list's scrollbar, and its name box isn't one shift-clicked item links go into
 assert(d.widget == "Box")
+assert(translatedCodes == 0, "a share code went through FI.Tr " .. translatedCodes .. " times")
 
 print("ok")

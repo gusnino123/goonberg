@@ -39,12 +39,12 @@ local IMPORT_WHY = {
   version = "That watchlist code is from a newer Goonberg Terminal. Update to import it.",
   toomany = "That watchlist code has more than %d items.",
 }
--- why a name wasn't taken, as text
+-- why a name wasn't taken, in English (shown through FI.Tr)
 local function whyText(why)
   local text = WHY[why]
   if not text then return "" end
   if why == "long" then text = text:format(FI.Alerts.LIST_NAME_MAX) end
-  return FI.Tr(text)
+  return text
 end
 local IMPORT_BAD = "That isn't a working watchlist code: it may be cut off or changed. Copy the whole code again."
 
@@ -105,7 +105,7 @@ local function buildListDialog(tab, side, listHolder)
     if d.codeBar and d.codeBar.Update then d.codeBar:Update() end
   end)
   scroll:SetScrollChild(code)
-  d.codeBg, d.code = codeBg, code
+  d.codeBg, d.codeBox = codeBg, code -- (codeBox: a name tools/l10n/wrap.py leaves alone. A code is data, never translated.)
 
   d.note = W.Text(d, 11, C.muted)
   d.note:SetPoint("TOPLEFT", 10, -58)
@@ -154,7 +154,7 @@ local function showListDialog(tab, mode)
   elseif mode == "share" then
     d.title:SetText(FI.Tr(("Share %s"):format(active)))
     local code = A:ExportWatchlist(active)
-    d.code:SetText(FI.Tr(code or ""))
+    d.codeBox:SetText(code or "")
     if code then
       d.note:SetText(FI.Tr("Ctrl+A then Ctrl+C to copy, then paste it to someone."))
     else
@@ -164,7 +164,7 @@ local function showListDialog(tab, mode)
     d.ok:SetLabel("Select all")
   elseif mode == "import" then
     d.title:SetText(FI.Tr("Import a watchlist"))
-    d.code:SetText("")
+    d.codeBox:SetText("")
     d.note:SetText(FI.Tr("Paste a watchlist code (Ctrl+V), then press Import."))
     d.ok:SetLabel("Import")
   elseif mode == "delete" then
@@ -182,8 +182,8 @@ local function showListDialog(tab, mode)
     d.box:SetFocus()
     if mode == "rename" then d.box:HighlightText() end
   elseif share then
-    d.code:SetFocus()
-    if mode == "share" then d.code:HighlightText() end
+    d.codeBox:SetFocus()
+    if mode == "share" then d.codeBox:HighlightText() end
   end
 end
 
@@ -191,8 +191,8 @@ function submitListDialog(tab)
   local d = tab.listDialog
   local A = FI.Alerts
   if d.mode == "share" then
-    d.code:SetFocus()
-    d.code:HighlightText()
+    d.codeBox:SetFocus()
+    d.codeBox:HighlightText()
     return
   end
   if d.mode == "delete" then
@@ -201,13 +201,13 @@ function submitListDialog(tab)
     return
   end
   if d.mode == "import" then
-    local ok, name = A:ImportWatchlist(d.code:GetText())
+    local ok, name = A:ImportWatchlist(d.codeBox:GetText())
     if ok then
       A:SetActiveWatchlist(name)
       -- done: the box is emptied and Import put away, so a second press can't add the
       -- same list again as "Name (2)"
-      d.code:SetText("")
-      d.code:ClearFocus()
+      d.codeBox:SetText("")
+      d.codeBox:ClearFocus()
       d.ok:Hide()
       d.note:SetText(FI.Tr(A.AddedText(name, #A:WatchlistItems(name))))
     elseif name == "toomany" then
