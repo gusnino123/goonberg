@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`/goon casino` opens the Flight Path Casino anywhere again**, not only on a flight path. Opened on the ground it stays until you close it (`/goon casino` again, or its X); opened on a flight it still folds away when you land. Flights are still the only time the banner offers it.
 - **New on the Chart: a buys and listings bar.** Under the stats, for whatever window the chart shows: Volume (gold bought plus gold newly listed), Buys in green (units bought and their gold, each at the price before it sold) and Listings in red (units newly listed and their gold), with a bar split by the two, and the change. Buys are Est. sold. Listings are what a scan found on top of what was left, so an expiry at the same scan hides as many: read them as a floor. Hover a column for what it counts.
 
 ## 0.70.0 - GoonbergLooter, classic disenchant tables, a faster Goon Jackpot

@@ -1734,7 +1734,7 @@ function UI:Command(rest)
   rest = (rest or ""):lower()
   if rest == "on" or rest == "off" then
     FI.settings.casino = rest == "on"
-    return FI:Print("The Flight Path Casino %s.", rest == "on" and "is offered on flight paths again" or "won't be offered on flight paths (/goon casino still opens it mid-flight)")
+    return FI:Print("The Flight Path Casino %s.", rest == "on" and "is offered on flight paths again" or "won't be offered on flight paths (/goon casino still opens it)")
   end
   -- a developer's test build only: /goon casino test free|box|wild|jackpot spins the
   -- slots until they show it (the bet is taken and paid as usual)
@@ -1748,13 +1748,9 @@ function UI:Command(rest)
   end
   local goblins = rest == "goblins" or rest == "goblins preview" or rest == "preview"
   if not goblins and self.frame and self.frame:IsShown() then return self:Hide() end
-  -- the Flight Path Casino is for flights only: on the ground it stays shut. (FI.devCasino
-  -- is never set by the addon itself: only a developer's local test install sets it, to
-  -- work on the casino without flying.)
+  -- On a flight it folds away when you land; opened on the ground with /goon casino it
+  -- stays until you close it. (Only flights offer it unasked, with the banner.)
   local flying = onTaxi()
-  if not flying and not FI.devCasino then
-    return FI:Print("The Flight Path Casino only opens on a flight path. Take a flight, then press Play on the banner (or /goon casino).")
-  end
   if goblins then
     FI.GoblinsUI:Preview()
   else

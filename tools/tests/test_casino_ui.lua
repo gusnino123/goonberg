@@ -166,4 +166,13 @@ CS:Data().chips = 2500
 assert(UI.MostBet() == 2500)
 CS:Data().chips = 0
 assert(UI.MostBet() == 1)
+-- /goon casino opens it on the ground too (not folded away by a landing: it wasn't
+-- opened by a flight), and closes it again
+env.UnitOnTaxi = function() return false end
+UI:Hide()
+assert(not UI.frame:IsShown())
+UI:Command("")
+assert(UI.frame:IsShown() and not UI.byFlight, "/goon casino didn't open it on the ground")
+UI:Command("")
+assert(not UI.frame:IsShown())
 print("ok")
