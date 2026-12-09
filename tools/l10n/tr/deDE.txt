@@ -2487,3 +2487,33 @@
 3034	|cff9e998f„Gewinn jetzt“ und „Änderung“ vergleichen Marktpreise von jetzt und vor 7 Tagen. Der Gewinn in der Rezeptliste ist, was die günstigsten Angebote jetzt ergeben.|r
 3035	|cff9e998fWas im AH liegt, zählt zum Preis seines eigenen Auktionshauses (oder zu seinem Sofortkauf, wo es dort keinen gibt).|r
 3036	·  nicht genug angeboten
+3037	Code für die Beobachtungsliste %s. Kopiere die nächste Zeile und schicke sie jemandem:
+3038	Füge dahinter einen Beobachtungslisten-Code ein: /goon watch import GTWL1:...
+3039	Das ist kein funktionierender Beobachtungslisten-Code: Er ist vielleicht abgeschnitten oder verändert. Kopiere den ganzen Code noch einmal.
+3040	Dieser Beobachtungslisten-Code enthält mehr als %d Gegenstände.
+3041	Dieser Beobachtungslisten-Code stammt von einem neueren Goonberg Terminal. Aktualisiere, um ihn zu importieren.
+3042	Es gibt keine Beobachtungsliste namens %s.
+3043	Beobachtungsliste hinzugefügt: %s (%d Gegenstände).
+3044	Füge hier Gegenstände hinzu, um sie zu verfolgen. Rechtsklick auf einen Gegenstand nimmt ihn von dieser Liste.
+3045	Erstellen
+3046	Strg+A, dann Strg+C zum Kopieren, dann schicke ihn jemandem.
+3047	Löschen
+3048	%s löschen?
+3049	Gib der Beobachtungsliste einen Namen.
+3050	Importieren
+3051	Beobachtungsliste importieren
+3052	Gegenstände, die auf keiner anderen Liste stehen, werden nicht mehr beobachtet, samt ihren Alarmen.
+3053	Neu
+3054	Neue Beobachtungsliste
+3055	Füge einen Beobachtungslisten-Code ein (Strg+V) und drücke dann Importieren.
+3056	Umbenennen
+3057	%s umbenennen
+3058	Alles auswählen
+3059	%s teilen
+3060	Der Name ist zu lang: höchstens %d Zeichen.
+3061	Die letzte Beobachtungsliste kann nicht gelöscht werden.
+3062	Es gibt schon eine Beobachtungsliste mit diesem Namen.
+3063	Es gibt keine Beobachtungsliste mit diesem Namen.
+3064	Ein langer Code passt nicht in eine Chatzeile: Füge ihn stattdessen bei Importieren unter der Beobachtungsliste im Diagramm-Tab ein.
+3065	Die Beobachtungsliste %s hat mehr als %d Gegenstände: zu viele für einen Code.
+3066	Beobachtungsliste hinzugefügt: %s (1 Gegenstand).

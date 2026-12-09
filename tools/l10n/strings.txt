@@ -3057,7 +3057,10 @@ Rename
 Rename %s
 Select all
 Share %s
-That name is too long: 32 letters at most.
+That name is too long: %d letters at most.
 The last watchlist can't be deleted.
 There's already a watchlist called that.
 There's no watchlist called that.
+A long code doesn't fit on a chat line: paste it into Import under the Chart tab's watchlist instead.
+The watchlist %s has more than %d items: too many for one code.
+Watchlist added: %s (1 item).

@@ -1,5 +1,13 @@
 # Goonberg Terminal
 
+## Unreleased
+
+- **New: several named watchlists, and codes to share them** (by Shep). The Chart tab's side panel has a picker for the list you're viewing, with **New**, **Rename**, **Delete**, **Share** and **Import** under it. The watchlist you had becomes a list called "Watchlist".
+  - The add box, the **Watch** button and `/goon watch <item>` add to the list you're viewing. Right-click a row (or Watch off) takes the item off that list only; it stops being watched, with its alerts, when it's on no other list, and chat says so. `/goon unwatch <item>` takes it off every list.
+  - **Share** shows a list as a code to copy (up to 1,000 items); **Import** adds a pasted code as a new list (a name you already use gets " (2)"). A code that's cut off, changed or from a newer version is refused and adds nothing.
+  - `/goon watch export [<list>]` opens the Share box with the code selected, since chat text can't be copied. `/goon watch import <code>` works for short codes; a chat line holds 255 characters (about 55 items), so longer ones go in the Import box.
+  - A list's name is up to 32 letters. Two saved copies of your data merged at login join their lists by name; a copy from before named lists keeps its items on "Watchlist".
+
 ## 0.70.0 - GoonbergLooter, classic disenchant tables, a faster Goon Jackpot
 
 - **New: GoonbergLooter.** A built-in farming overlay (like MoneyLooter) powered by Goonberg's own Auction House prices (usual worth, current market price, random-suffix prices, or vendor fallback). Tracks raw gold, looted items, session duration, and gold per hour across reloads, with a collapsible item list and a safe **Sell Greys** vendor button (12 stacks per click). Off by default: toggle with `/goon looter` or under **Settings > Panels > GoonbergLooter**.

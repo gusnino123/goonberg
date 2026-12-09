@@ -2487,3 +2487,33 @@
 3034	|cff9e998f"Beneficio ahora" y "Cambio" comparan precios de mercado de ahora y de hace 7 días. El beneficio de la lista de recetas es lo que dan ahora las ofertas más baratas.|r
 3035	|cff9e998fLo que está en la CS cuenta al precio de su propia casa de subastas (o a su compra directa, donde no lo hay).|r
 3036	·  no hay suficientes a la venta
+3037	Código de la lista de vigilancia %s. Copia la línea siguiente y pásasela a alguien:
+3038	Pega un código de lista de vigilancia detrás: /goon watch import GTWL1:...
+3039	Ese no es un código de lista de vigilancia válido: puede estar cortado o modificado. Copia el código entero otra vez.
+3040	Ese código de lista de vigilancia tiene más de %d objetos.
+3041	Ese código de lista de vigilancia es de un Goonberg Terminal más nuevo. Actualiza para importarlo.
+3042	No hay ninguna lista de vigilancia llamada %s.
+3043	Lista de vigilancia añadida: %s (%d objetos).
+3044	Añade objetos aquí para seguirlos. Clic derecho en un objeto para quitarlo de esta lista.
+3045	Crear
+3046	Ctrl+A y luego Ctrl+C para copiar; después pásaselo a alguien.
+3047	Eliminar
+3048	¿Eliminar %s?
+3049	Ponle un nombre a la lista de vigilancia.
+3050	Importar
+3051	Importar una lista de vigilancia
+3052	Los objetos que no están en otra lista dejan de vigilarse, junto con sus alertas.
+3053	Nueva
+3054	Nueva lista de vigilancia
+3055	Pega un código de lista de vigilancia (Ctrl+V) y pulsa Importar.
+3056	Renombrar
+3057	Renombrar %s
+3058	Seleccionar todo
+3059	Compartir %s
+3060	Ese nombre es demasiado largo: %d letras como máximo.
+3061	La última lista de vigilancia no se puede eliminar.
+3062	Ya hay una lista de vigilancia con ese nombre.
+3063	No hay ninguna lista de vigilancia con ese nombre.
+3064	Un código largo no cabe en una línea de chat: pégalo en Importar, bajo la lista de vigilancia de la pestaña Gráfico.
+3065	La lista de vigilancia %s tiene más de %d objetos: demasiados para un código.
+3066	Lista de vigilancia añadida: %s (1 objeto).
