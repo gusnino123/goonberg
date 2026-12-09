@@ -1,5 +1,9 @@
 # Goonberg Terminal
 
+## Unreleased
+
+- **New on the Chart: a buys and listings bar.** Under the stats, for whatever window the chart shows: Volume (gold bought plus gold newly listed), Buys in green (units bought and their gold, each at the price before it sold) and Listings in red (units newly listed and their gold), with a bar split by the two, and the change. Buys are Est. sold. Listings are what a scan found on top of what was left, so an expiry at the same scan hides as many: read them as a floor. Hover a column for what it counts.
+
 ## 0.70.0 - GoonbergLooter, classic disenchant tables, a faster Goon Jackpot
 
 - **New: GoonbergLooter.** A built-in farming overlay (like MoneyLooter) powered by Goonberg's own Auction House prices (usual worth, current market price, random-suffix prices, or vendor fallback). Tracks raw gold, looted items, session duration, and gold per hour across reloads, with a collapsible item list and a safe **Sell Greys** vendor button (12 stacks per click). Off by default: toggle with `/goon looter` or under **Settings > Panels > GoonbergLooter**.
