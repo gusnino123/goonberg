@@ -3,6 +3,11 @@
 ## Unreleased
 
 - **New on the Chart: a buys and listings bar.** Under the stats, for whatever window the chart shows: Volume (gold bought plus gold newly listed), Buys in green (units bought and their gold, each at the price before it sold) and Listings in red (units newly listed and their gold), with a bar split by the two, and the change. Buys are Est. sold. Listings are what a scan found on top of what was left, so an expiry at the same scan hides as many: read them as a floor. Hover a column for what it counts.
+- **New: several named watchlists, and codes to share them** (by Shep). The Chart tab's side panel has a picker for the list you're viewing, with **New**, **Rename**, **Delete**, **Share** and **Import** under it. The watchlist you had becomes a list called "Watchlist".
+  - The add box, the **Watch** button and `/goon watch <item>` add to the list you're viewing. Right-click a row (or Watch off) takes the item off that list only; it stops being watched, with its alerts, when it's on no other list, and chat says so. `/goon unwatch <item>` takes it off every list.
+  - **Share** shows a list as a code to copy (up to 1,000 items); **Import** adds a pasted code as a new list (a name you already use gets " (2)"). A code that's cut off, changed or from a newer version is refused and adds nothing.
+  - `/goon watch export [<list>]` opens the Share box with the code selected, since chat text can't be copied. `/goon watch import <code>` works for short codes; a chat line holds 255 characters (about 55 items), so longer ones go in the Import box.
+  - A list's name is up to 32 letters. Two saved copies of your data merged at login join their lists by name; a copy from before named lists keeps its items on "Watchlist".
 
 ## 0.70.0 - GoonbergLooter, classic disenchant tables, a faster Goon Jackpot
 

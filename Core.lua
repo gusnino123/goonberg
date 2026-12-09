@@ -659,6 +659,8 @@ end
 ---@field items table<integer, GT.Item>
 ---@field index number[]                Goonberg Index: flat time, level pairs
 ---@field watch table<integer, GT.Watch>
+---@field watchlists GT.Watchlist[]?    named watchlists, in the order shown (Alerts.lua)
+---@field activeWatchlist string?       the named watchlist /goon watch adds to
 ---@field lastScan integer
 ---@field scans integer
 ---@field lastFull integer?             time of your last complete scan of this market
@@ -682,6 +684,11 @@ end
 ---@field above integer?
 ---@field belowFired boolean?
 ---@field aboveFired boolean?
+
+---A named watchlist: its items, in the order they were added
+---@class GT.Watchlist
+---@field name string
+---@field items integer[]
 
 local defaults = {
   settings = {
@@ -723,7 +730,7 @@ end
 -- FI.market is the market the tabs show ("home" or "neutral").
 -- ---------------------------------------------------------------------------
 FI.market = "home"
-local PERSONAL = { ledger = true, recipes = true, watch = true, board = true, syncPeers = true, lastOnline = true, bank = true }
+local PERSONAL = { ledger = true, recipes = true, watch = true, watchlists = true, activeWatchlist = true, board = true, syncPeers = true, lastOnline = true, bank = true }
 
 local function newMarket()
   return { items = {}, index = {}, watch = {}, lastScan = 0, scans = 0 }
@@ -909,6 +916,7 @@ local help = {
   "/goon2 (or /goon craft)  - crafting profit for your professions",
   "/goon scan  - full Auction House scan (AH must be open)",
   "/goon watch <item>  |  /goon unwatch <item>",
+  "/goon watch export [<list>]  - a code for a watchlist to give someone, in a box to copy it from  |  /goon watch import <code>  - add a shared watchlist (a long code: the Chart tab's Import box)",
   "/goon alert <item> below|above <price>  (e.g. 3g50s)",
   "/goon alert <item> clear",
   "/goon post <item> [guild|party|raid|say]  - share a price",
@@ -1132,9 +1140,14 @@ SlashCmdList.GOONBERG = function(msg)
     FI.UI:Show("lab")
   elseif cmd == "scan" then
     FI.Scanner:Start(true)
+  elseif cmd == "watch" and rest:lower():match("^export%f[%A]") then
+    FI.Alerts:ExportCommand(rest:sub(7))
+  elseif cmd == "watch" and rest:lower():match("^import%f[%A]") then
+    FI.Alerts:ImportCommand(rest:sub(7))
   elseif cmd == "watch" or cmd == "unwatch" then
     local id = FI:FindItem(rest)
-    if not id then return FI:Print("Couldn't find that item. Shift-click it into the command, or scan the AH first.") end
+    -- (FindItem gives back any number typed: /goon watch 0 isn't an item)
+    if not id or not FI.Alerts.ValidItem(id) then return FI:Print("Couldn't find that item. Shift-click it into the command, or scan the AH first.") end
     if cmd == "watch" then FI.Alerts:Watch(id) else FI.Alerts:Unwatch(id) end
   elseif cmd == "gold" then
     FI.Gold:Command(rest)
