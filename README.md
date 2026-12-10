@@ -460,6 +460,11 @@ left out, and a scan several people share counts once. Only daily prices and qua
 character names, P&L, alerts and settings are never copied. Commit `Addons/GoonbergTerminal_Seed/Data.lua`, never the
 SavedVariables file itself.
 
+## Gear and Consumes tabs
+
+- **Gear** (`/goon gear`): items your character can wear that are priced on the Auction House or drop in a dungeon, grouped by slot. With [Pawn](https://www.curseforge.com/wow/addons/pawn) installed each slot is ordered by Pawn's upgrade %; without it, by a rough stat score for your class. Look up to 10 levels ahead, or search by name, slot or boss. Prices are the last seen (their age is shown), not live. The first open loads item details from the game and can take a while; they're saved after that.
+- **Consumes** (`/goon consumes`): a hand-ranked list per role (Classic's consumables), with what's in your bags and the AH price.
+
 ## Loot tab
 
 Dungeon drops you can sell on the AH (Bind on Equip and unbound items only): where they drop,

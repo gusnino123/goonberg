@@ -536,7 +536,7 @@ end
 -- list on the left of the game's Auction House. That list loads only with the Auction
 -- House, so its art is used here, not its template.
 -- ---------------------------------------------------------------------------
-local NAV_W, NAV_H, NAV_PAD = 132, 24, 7
+local NAV_W, NAV_H, NAV_PAD = 132, 22, 7
 local NAV_ATLAS = "auctionhouse-nav-button"
 W.NAV_WIDTH = NAV_W + NAV_PAD * 2
 
@@ -667,7 +667,7 @@ function W.Sidebar(parent, groups, onPick)
       end)
       g.buttons[key] = b
     end
-    y = y - 12
+    y = y - 6
   end
   function g:Select(key)
     self.value = key

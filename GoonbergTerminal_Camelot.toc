@@ -37,6 +37,7 @@ CasinoTable.lua
 Goblins.lua
 Loot\Data.lua
 Loot.lua
+Gear.lua
 Looter.lua
 Tooltip.lua
 Ledger.lua
@@ -69,6 +70,7 @@ UI\Slots.lua
 UI\Goblins.lua
 UI\Roulette.lua
 UI\Loot.lua
+UI\Gear.lua
 UI\Looter.lua
 UI\Overview.lua
 UI\Heatmap.lua
