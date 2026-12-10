@@ -79,96 +79,65 @@ local function dropIndex()
   return drops
 end
 
--- Item details, kept once seen: the game forgets them again with this many, and asking
--- for everything every second never finished. Saved, so the slow load happens only
--- once per game version.
-local tries, askedAt = {}, {}
-local BATCH, TRIES, WAIT = 250, 3, 2
+-- ---------------------------------------------------------------------------
+-- The list is built in the background, a few milliseconds a frame (FI:WorkUntil), and
+-- each item is worked out once. Items the game doesn't have in memory are asked for a
+-- batch at a time and tried again a moment later, a few times at most.
+-- ---------------------------------------------------------------------------
+local BATCH, TRIES, PAUSE = 250, 3, 1
 
+-- Names, levels and stats, saved: asking the server for thousands of items is slow, so
+-- that happens once per game version (and language: names are in it).
 local function cache()
-  local build = select(2, GetBuildInfo()) .. " " .. GetLocale() -- (names are kept too)
+  local build = select(2, GetBuildInfo()) .. " " .. GetLocale()
   local c = FI.db.gearCache
   if not c or c.build ~= build then c = { build = build, items = {} }; FI.db.gearCache = c end
   return c.items
 end
 
----@return table? details
----@return boolean? pending still worth waiting for
-local function details(id, budget, info)
-  local d = info[id]
-  if d then return d end
-  local n, now = tries[id] or 0, GetTime()
-  local recent = askedAt[id] and now - askedAt[id] < WAIT
-  if not recent and n < TRIES and budget.left > 0 then
-    budget.left = budget.left - 1
-    local name, link, quality, _, req, _, _, _, _, _, _, _, _, bind = FI.GetItemInfo(id) -- asks the server if needed
-    if name then
-      info[id] = { name = name, quality = quality, req = req or 0, bind = bind, stats = statsOf(link) }
-      return info[id]
-    end
-    tries[id], askedAt[id] = n + 1, now
-    return nil, true
-  end
-  return nil, recent or n < TRIES
-end
-
--- Pawn's "% upgrade" (the number on item tooltips), asked once per list load since it
--- depends on what you're wearing. Pawn can only read items the game has in memory.
-local pct, pawnTries, pawnAsked = {}, {}, {}
-
 function G:HasPawn()
   return PawnIsReady and PawnIsReady() and PawnIsItemIDAnUpgrade and true or false
 end
 
-function G:Forget()
-  pct, pawnTries, pawnAsked = {}, {}, {}
-end
-
----@return number|false|nil upgrade  best of your Pawn scales; false: not an upgrade
----@return boolean? pending
-local function pawnUpgrade(id, budget)
-  if pct[id] ~= nil then return pct[id] end
-  local n, now = pawnTries[id] or 0, GetTime()
-  local recent = pawnAsked[id] and now - pawnAsked[id] < WAIT
-  if not recent and n < TRIES and budget.left > 0 then
-    budget.left = budget.left - 1
-    if FI.GetItemInfo(id) then
-      local ok, list = pcall(PawnIsItemIDAnUpgrade, id)
-      local best = false
-      for _, u in ipairs(ok and type(list) == "table" and list or {}) do
-        if u.PercentUpgrade and (not best or u.PercentUpgrade > best) then best = u.PercentUpgrade end
-      end
-      pct[id] = best
-      return best
-    end
-    pawnTries[id], pawnAsked[id] = n + 1, now
-    return nil, true
+-- Pawn's "% upgrade" (the number on item tooltips): the best of your scales
+local function pawnUpgrade(id)
+  local ok, list = pcall(PawnIsItemIDAnUpgrade, id)
+  local best
+  for _, u in ipairs(ok and type(list) == "table" and list or {}) do
+    if u.PercentUpgrade and (not best or u.PercentUpgrade > best) then best = u.PercentUpgrade end
   end
-  return nil, recent or n < TRIES
+  return best
 end
 
--- when the price was last seen on the AH (yours or shared)
-local function priceTime(id)
-  local it = FI:Item(id)
-  local t = it and math.max(it.seen or 0, it.imported or 0) or 0
-  return t > 0 and t or nil
+local function checkpoint(job)
+  if debugprofilestop() >= job.stopAt then coroutine.yield() end
 end
 
----Gear this character can wear: everything priced on the AH plus dungeon drops.
----@param ahead integer levels above yours to include
----@return table rows
----@return integer loading items still being waited for
----@return integer failed items the server never sent
-function G:Rows(ahead)
+local function build(job)
   local class, level = playerClass(), UnitLevel("player")
+  local maxLevel = level + job.ahead
   local weights = WEIGHTS[class] or CASTER
-  local realm = FI:Realm()
-  local ids = {}
-  for id in pairs(realm.items) do ids[id] = true end
-  local pack = FI.Pack and FI.Pack.Items and FI.Pack:Items(realm)
-  for id in pairs(pack or {}) do ids[id] = true end
-  local from = dropIndex()
-  for id in pairs(from) do ids[id] = true end
+  local realm, info, from = FI:Realm(), cache(), dropIndex()
+  local pawn = G:HasPawn()
+
+  -- what could be listed: gear you can wear that's priced on the AH or drops somewhere
+  local queue, seen = {}, {}
+  local function consider(ids)
+    for id in pairs(ids or {}) do
+      checkpoint(job)
+      if not seen[id] then
+        seen[id] = true
+        local _, _, _, equipLoc, _, classID, subID = FI.GetItemInfoInstant(id)
+        if classID and usable(class, maxLevel, equipLoc, classID, subID) then
+          local price, t = FI:PriceAt(id)
+          if price or from[id] then queue[#queue + 1] = { id = id, equipLoc = equipLoc, price = price, priceT = t } end
+        end
+      end
+    end
+  end
+  consider(realm.items)
+  consider(FI.Pack and FI.Pack.Items and FI.Pack:Items(realm))
+  consider(from)
 
   local worn = {}
   local function wornScore(slot)
@@ -176,36 +145,79 @@ function G:Rows(ahead)
     return worn[slot]
   end
 
-  local rows, loading, failed, budget = {}, 0, 0, { left = BATCH }
-  local info = cache()
-  for id in pairs(ids) do
-    local _, _, _, equipLoc, _, classID, subID = FI.GetItemInfoInstant(id)
-    -- (nothing to show for one that's neither on the AH nor a dungeon drop: don't load it)
-    if classID and usable(class, level + ahead, equipLoc, classID, subID) and (from[id] or FI:Price(id)) then
-      local d, pending = details(id, budget, info)
-      if not d then
-        if pending then loading = loading + 1 else failed = failed + 1 end
-      elseif d.req <= level + ahead then
-        local name, quality, req, bind = d.name, d.quality, d.req, d.bind
-        local price = bind ~= 1 and bind ~= 4 and FI:Price(id) or nil
-        if price or from[id] then
-          local s = score(d.stats, weights)
-          local slots = SLOTS[equipLoc]
-          local have = wornScore(slots[1])
-          if slots[2] then have = math.min(have, wornScore(slots[2])) end
-          local up, waiting
-          if G:HasPawn() then up, waiting = pawnUpgrade(id, budget) end
-          if waiting then loading = loading + 1 end
-          if s > 0 or up then
-            rows[#rows + 1] = { id = id, name = name, quality = quality, req = req, price = price,
-              slot = _G[equipLoc] or "", piece = slots[1], from = from[id] or "Auction House", gain = s - have,
-              pct = up or nil, priceT = price and priceTime(id) }
+  local rows, failed = {}, 0
+  local function add(item, d)
+    local price = d.bind ~= 1 and d.bind ~= 4 and item.price or nil
+    if not price and not from[item.id] then return end
+    local s = score(d.stats, weights)
+    local up = pawn and pawnUpgrade(item.id) or nil
+    if s <= 0 and not up then return end
+    local slots = SLOTS[item.equipLoc]
+    local have = wornScore(slots[1])
+    if slots[2] then have = math.min(have, wornScore(slots[2])) end
+    rows[#rows + 1] = { id = item.id, name = d.name, quality = d.quality, req = d.req, price = price,
+      priceT = price and item.priceT, slot = _G[item.equipLoc] or "", piece = slots[1],
+      from = from[item.id] or "Auction House", gain = s - have, pct = up }
+  end
+
+  while #queue > 0 do
+    local waiting, asks = {}, 0
+    for _, item in ipairs(queue) do
+      checkpoint(job)
+      local d = info[item.id]
+      if d and d.req > maxLevel then -- too high for now: nothing to load
+      elseif d and not pawn then add(item, d)
+      elseif asks >= BATCH then waiting[#waiting + 1] = item
+      else
+        -- (Pawn can only read an item the game has in memory, saved details or not)
+        local name, link, quality, _, req, _, _, _, _, _, _, _, _, bind = FI.GetItemInfo(item.id)
+        if name then
+          if not d then
+            d = { name = name, quality = quality, req = req or 0, bind = bind, stats = statsOf(link) }
+            info[item.id] = d
           end
+          if d.req <= maxLevel then add(item, d) end
+        else
+          asks = asks + 1
+          item.tries = (item.tries or 0) + 1
+          if item.tries < TRIES then waiting[#waiting + 1] = item
+          elseif d then add(item, d)
+          else failed = failed + 1 end
         end
       end
     end
+    queue = waiting
+    if #queue > 0 then
+      job.progress(#queue)
+      local resume = GetTime() + PAUSE
+      repeat coroutine.yield() until GetTime() >= resume
+    end
   end
-  return rows, loading, failed
+  job.done(rows, failed)
+end
+
+local worker = CreateFrame("Frame")
+worker:Hide()
+G.worker = worker
+worker:SetScript("OnUpdate", function(frame)
+  local job = G.job
+  if not job then frame:Hide() return end
+  job.stopAt = FI:WorkUntil(3)
+  local ok, err = coroutine.resume(job.thread, job)
+  if not ok or coroutine.status(job.thread) == "dead" then
+    if G.job == job then G.job = nil; frame:Hide() end
+    if not ok then error(err) end
+  end
+end)
+
+---Gear you can wear, priced on the AH or dropped in a dungeon. A new call replaces
+---one still running.
+---@param ahead integer levels above yours to include
+---@param progress fun(left: integer)
+---@param done fun(rows: table, failed: integer)
+function G:Load(ahead, progress, done)
+  self.job = { ahead = ahead, progress = progress, done = done, stopAt = 0, thread = coroutine.create(build) }
+  worker:Show()
 end
 
 -- ---------------------------------------------------------------------------

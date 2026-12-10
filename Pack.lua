@@ -330,6 +330,23 @@ function FI:Price(itemID, realm)
   return own and own.mkt
 end
 
+---The price FI:Price gives, and when it was seen (for the Gear tab)
+---@return integer? copper
+---@return integer? t
+function FI:PriceAt(itemID, realm)
+  realm = realm or self:Realm()
+  local own = realm.items[itemID]
+  local pk, s = entry(realm, itemID)
+  if pk then
+    local p, _, t = newest(pk, s)
+    if p and packWins(own, t) then return p, t end
+  end
+  if own and own.mkt then
+    local t = math.max(own.seen or 0, own.imported or 0)
+    return own.mkt, t > 0 and t or nil
+  end
+end
+
 ---What one is worth when you own it (Net Worth: bags, bank, mail, auctions up). The
 ---market price is the cheapest listings right now, and on a thin market that can be a
 ---single listing at ten times what it ever sells for: one such item made a bag "worth"

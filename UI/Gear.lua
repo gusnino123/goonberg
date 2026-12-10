@@ -141,24 +141,26 @@ local PIECES = {
   { 17, "Off hand" }, { 18, "Ranged / wand" },
 }
 
--- Gathers item details in the background and shows the list once, when it's all in
--- (or the server has stopped answering), so it never reorders under your mouse.
+-- what the list depends on: while this is the same, reopening the tab keeps it
+local function loadKey(ahead)
+  local parts = { ahead, UnitLevel("player"), tostring(FI.market), FI:Realm().lastScan or 0, tostring(FI.Gear:HasPawn()) }
+  for slot = 1, 18 do parts[#parts + 1] = GetInventoryItemLink("player", slot) or "" end
+  return table.concat(parts, "|")
+end
+
+-- Shows the list once, when it's all in, so it never reorders under your mouse
 function Gear:Load()
-  local run = (self.run or 0) + 1
-  self.run, self.all, self.loading = run, nil, true
-  FI.Gear:Forget()
-  local function pass()
-    if run ~= self.run then return end -- a newer load replaced this one
-    local rows, loading, failed = FI.Gear:Rows(self.ahead)
-    if loading == 0 then
-      self.all, self.loading, self.missing = rows, false, failed
-      self:Refresh()
-    else
-      self.footer:SetText(FI.Tr(("Loading items, %d to go..."):format(loading)))
-      C_Timer.After(0.5, pass)
-    end
-  end
-  pass()
+  local key = loadKey(self.ahead)
+  if key == self.key then return self:Refresh() end
+  self.key, self.all = key, nil
+  self:Refresh()
+  self.footer:SetText(FI.Tr("Loading items..."))
+  FI.Gear:Load(self.ahead, function(left)
+    self.footer:SetText(FI.Tr(("Loading items, %d to go..."):format(left)))
+  end, function(rows, failed)
+    self.all, self.missing = rows, failed
+    self:Refresh()
+  end)
 end
 
 function Gear:Refresh()
@@ -166,7 +168,6 @@ function Gear:Refresh()
   if not self.all then
     self.rows = {}
     self.list:SetCount(0)
-    if not self.loading then self:Load() end
     return
   end
   local byPiece, q = {}, self.search
