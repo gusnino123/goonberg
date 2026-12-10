@@ -268,20 +268,29 @@ end
 -- disenchant values when you turn it on in Options (you disenchant there).
 -- ---------------------------------------------------------------------------
 D.SALVAGER_MIN = 20 -- disenchants at a Salvager before its boost is shown and used
+-- the buff a Salvager gives while you stand near it: "Boosted Disenchanting" (seen live,
+-- 1.60.1 builds 71037 to 71346). Its name has no "Salvager" in it
+D.SALVAGER_BUFF = 1283701
 
--- At a Salvager now? Its aura (any with "Salvager" in its name), or /goon salvager here
+-- your i-th buff: whether you have one, and its spell ID
+local function buffAt(i)
+  if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+    local a = C_UnitAuras.GetAuraDataByIndex("player", i, "HELPFUL")
+    return a ~= nil, a and a.spellId
+  elseif UnitBuff then
+    local name, _, _, _, _, _, _, _, _, spellID = UnitBuff("player", i)
+    return name ~= nil, spellID
+  end
+  return false
+end
+
+-- At a Salvager now? Its buff (by spell ID, so in any language), or /goon salvager here
 function D:AtSalvager()
   if FI.db and FI.db.salvagerUntil and time() < FI.db.salvagerUntil then return true end
   for i = 1, 40 do
-    local name
-    if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
-      local a = C_UnitAuras.GetAuraDataByIndex("player", i, "HELPFUL")
-      name = a and a.name
-    elseif UnitBuff then
-      name = UnitBuff("player", i)
-    end
-    if not name then break end
-    if name:find("Salvager") then return true end
+    local found, spellID = buffAt(i)
+    if not found then break end
+    if not (issecretvalue and issecretvalue(spellID)) and spellID == self.SALVAGER_BUFF then return true end
   end
   return false
 end
