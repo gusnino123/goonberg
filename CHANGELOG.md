@@ -1,5 +1,11 @@
 # Goonberg Terminal
 
+## Unreleased - Gear and Consumes tabs
+
+- **New: a Gear tab.** What you can wear from the Auction House and dungeons, by slot, best upgrade first (Pawn's % when Pawn is installed).
+- **New: a Consumes tab.** Consumables for your role, best first, with your bag count and the AH price.
+- The sidebar's buttons sit a little closer so both fit.
+
 ## 0.70.1 - Buys and listings bar on the Chart, /goon casino anywhere
 
 - **`/goon casino` opens the Flight Path Casino anywhere again**, not only on a flight path. Opened on the ground it stays until you close it (`/goon casino` again, or its X); opened on a flight it still folds away when you land. Flights are still the only time the banner offers it.

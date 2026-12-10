@@ -24,6 +24,9 @@ local ADDON, ns = ...
 ---@field Markets GT.Markets
 ---@field LedgerTab GT.LedgerTab
 ---@field Loot GT.Loot
+---@field Gear table
+---@field GearTab table
+---@field ConsumesTab table
 ---@field Looter GT.Looter
 ---@field LooterUI GT.LooterUI
 ---@field Partner GT.Partner
@@ -611,6 +614,7 @@ end
 ---@field deLearned table<integer, boolean>? found out in game: true = can be disenchanted, false = can't
 ---@field deYields table<string, {n: integer, out: table<integer, {h: integer, q: integer}>}>?  your disenchants by table row (GT.DEBand.key): n done, and per material how often it came (h) and how many in all (q)
 ---@field loot table?                        Loot.lua
+---@field gearCache {build: string, items: table<integer, table>}?  Gear.lua: item details once loaded
 ---@field looter table<string, table>?       Looter.lua: per-character farming session
 ---@field gold table<string, GT.GoldChar>?   Gold.lua: each character's gold, by "Name - Realm"
 ---@field lastImport integer?
@@ -913,6 +917,8 @@ local help = {
   "/goon alert <item> clear",
   "/goon post <item> [guild|party|raid|say]  - share a price",
   "/goon loot  - dungeon drops worth selling: where they drop, chance and value",
+  "/goon gear  - gear you can wear, best upgrade first for each slot",
+  "/goon consumes  - consumables for your role, best first",
   "/goon looter  - GoonbergLooter farming overlay using Goonberg prices (on|off|start|pause|reset|price|floor|quality|min|cut|resetpos)",
   "/goon autoscan|dock|sound|tooltip on|off",
   "/goon options  - the Settings tab: every on/off option in one place (also Settings in the sidebar)",
@@ -1032,6 +1038,8 @@ SlashCmdList.GOONBERG = function(msg)
     if not (pct or gold or days) then FI.DealsTab.kind = "Rare"; FI.UI:Show("deals") end
   elseif cmd == "loot" then
     FI.UI:Show("loot")
+  elseif cmd == "gear" or cmd == "consumes" then
+    FI.UI:Show(cmd)
   elseif cmd == "deals" then
     local arg = rest:lower()
     if arg == "alert on" or arg == "alert off" then
