@@ -22,7 +22,7 @@ globals = {
 -- WoW API the addon reads. Luacheck flags any global not listed here, which is how it
 -- catches typos: when you start using a new WoW function, add it below.
 read_globals = {
-  "PawnIsReady", "GetFramerate", "PawnIsItemIDAnUpgrade", "GetItemStats", "UnitLevel", "UnitClass", "GetBuildInfo", "GetLocale", "_G",
+  "PawnIsReady", "GetFramerate", "PawnIsItemIDAnUpgrade", "GetItemStats", "UnitLevel", "UnitClass", "GetBuildInfo", "GetLocale",
   -- Lua extensions in WoW
   "wipe", "tinsert", "tContains", "strsplit", "date", "time", "debugprofilestop",
   "geterrorhandler", "hooksecurefunc", "issecretvalue",

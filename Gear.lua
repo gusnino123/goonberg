@@ -168,8 +168,9 @@ local function build(job)
     for _, item in ipairs(queue) do
       checkpoint(job)
       local d = info[item.id]
-      if d and d.req > maxLevel then -- too high for now: nothing to load
-      elseif d and not pawn then add(item, d)
+      -- nothing to load: too high for now, or the saved details are all it takes
+      if d and (d.req > maxLevel or not pawn) then
+        if d.req <= maxLevel then add(item, d) end
       elseif asks >= BATCH then waiting[#waiting + 1] = item
       else
         -- (Pawn can only read an item the game has in memory, saved details or not)
