@@ -66,7 +66,7 @@ local function score(stats, weights)
   return total
 end
 
--- Where each dungeon item drops (first boss listed)
+-- Where each dungeon item drops (first boss listed, else the dungeon's trash)
 local drops
 local function dropIndex()
   if drops then return drops end
@@ -75,6 +75,9 @@ local function dropIndex()
     for _, boss in ipairs(d.bosses or {}) do
       for _, id in ipairs(boss[3]) do drops[id] = drops[id] or (boss[2] .. ", " .. d.name) end
     end
+  end
+  for _, d in ipairs(FI.LootData and FI.LootData.dungeons or {}) do
+    for _, id in ipairs(d.trash and d.trash[1] or {}) do drops[id] = drops[id] or ("Trash, " .. d.name) end
   end
   return drops
 end

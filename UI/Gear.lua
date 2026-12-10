@@ -72,7 +72,7 @@ local function build(T, parent, cols, footer)
     r.row = row
     r.icon:SetShown(not row.header)
     if row.header then
-      r.name:SetText(FI.Tr(row.header))
+      r.name:SetText(row.header)
       r.name:SetTextColor(C.gold[1], C.gold[2], C.gold[3])
       for _, col in ipairs(cols) do r.cells[col.key]:SetText("") end
       return
@@ -152,11 +152,13 @@ end
 function Gear:Load()
   local key = loadKey(self.ahead)
   if key == self.key then return self:Refresh() end
-  self.key, self.all = key, nil
+  self.key = key
   self:Refresh()
-  self.footer:SetText(FI.Tr("Loading items..."))
+  -- a list from before stays up while the new one is built, then is swapped in once
+  local doing = self.all and "Updating" or "Loading items"
+  self.footer:SetText(FI.Tr(doing .. "..."))
   FI.Gear:Load(self.ahead, function(left)
-    self.footer:SetText(FI.Tr(("Loading items, %d to go..."):format(left)))
+    self.footer:SetText(FI.Tr((doing .. ", %d to go..."):format(left)))
   end, function(rows, failed)
     self.all, self.missing = rows, failed
     self:Refresh()
@@ -196,7 +198,7 @@ function Gear:Refresh()
         if a.gain ~= b.gain then return a.gain > b.gain end
         return a.id < b.id
       end)
-      rows[#rows + 1] = { header = ("%s (%d)"):format(piece[2], #items) }
+      rows[#rows + 1] = { header = ("%s (%d)"):format(FI.Tr(piece[2]), #items) }
       for _, r in ipairs(items) do rows[#rows + 1] = r end
     end
   end

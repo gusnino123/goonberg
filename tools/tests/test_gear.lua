@@ -22,6 +22,8 @@ local realm = { items = { [1] = {}, [2] = {}, [3] = {}, [4] = {}, [5] = {} } }
 fi.db = {}
 function fi:Realm() return realm end
 function fi:PriceAt() return 100, 1 end
+fi.LootData = { dungeons = { { name = "Deadmines", bosses = {}, trash = { { 6 }, {} } } } }
+armor[6] = 1
 fi.load("Gear")
 
 local function run()
@@ -38,12 +40,12 @@ local function run()
 end
 
 local rows, failed = run()
-assert(#rows == 2 and rows[1].id == 1 and rows[2].id == 3, "wearable, level-appropriate items only")
+assert(#rows == 3 and rows[1].id == 1 and rows[2].id == 3 and rows[3].from == "Trash, Deadmines", "wearable, level-appropriate items only")
 assert(failed == 1 and calls[4] == 3, "an item that never arrives is asked 3 times, then given up")
 assert(not calls[2], "gear you can't wear is never asked for")
 assert(rows[1].gain == 3 and rows[1].price == 100, "score and price")
 
 calls = {}
 rows = run()
-assert(#rows == 2 and not calls[1] and not calls[3] and not calls[5], "saved items aren't asked for again")
+assert(#rows == 3 and not calls[1] and not calls[3] and not calls[5], "saved items aren't asked for again")
 print("ok: gear loader")
