@@ -101,4 +101,31 @@ items[8] = { mkt = 5 * G, min = 5 * G, qty = q, seen = now - 3600, h = h }
 local sold = line(tip(8), "Est. sold")
 assert(sold and sold[2] == "0.5", "est. sold: " .. tostring(sold and sold[2]))
 
+-- Optional modifiers affect only Goonberg's lines; existing Always is unchanged.
+local ctrl, alt = false, false
+env.IsControlKeyDown = function() return ctrl end
+env.IsAltKeyDown = function() return alt end
+shift = false
+fi.settings.tooltipModifier = "Shift"
+assert(#tip(6).lines == 0)
+shift = true
+assert(line(tip(6), "Goonberg") and not line(tip(6), "Lowest now"))
+ctrl = true
+assert(line(tip(6), "Lowest now"), "Shift+Ctrl should show details in Shift mode")
+fi.settings.tooltipModifier = "Ctrl"
+ctrl = false
+assert(#tip(6).lines == 0, "Shift alone should not bypass Ctrl mode")
+ctrl = true
+assert(line(tip(6), "Lowest now"))
+shift = false
+assert(line(tip(6), "Goonberg") and not line(tip(6), "Lowest now"))
+fi.settings.tooltipModifier = "Alt"
+assert(#tip(6).lines == 0)
+alt = true
+assert(line(tip(6), "Goonberg") and not line(tip(6), "Lowest now"))
+shift = true
+assert(line(tip(6), "Lowest now"))
+fi.settings.tooltipModifier = "Always"
+fi.settings.tooltip = false
+assert(#tip(6).lines == 0, "master switch should always win")
 print("ok")

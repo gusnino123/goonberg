@@ -88,6 +88,14 @@ end
 -- one competes with that and with the Equipped comparison: the tooltips flicker.
 local function addLines(tooltip, itemID, link, resize)
   if not FI.db or not FI.settings.tooltip or not itemID then return end
+  local mode = FI.settings.tooltipModifier
+  local shift = IsShiftKeyDown()
+  local ctrl = (mode == "Shift" or mode == "Ctrl") and IsControlKeyDown and IsControlKeyDown()
+  if (mode == "Shift" and not shift) or (mode == "Ctrl" and not ctrl)
+      or (mode == "Alt" and not (IsAltKeyDown and IsAltKeyDown())) then return end
+  -- If Shift reveals the tooltip, keep the first press compact. The extra Ctrl
+  -- is only needed in this mode, so default Shift-for-details stays the same.
+  local details = shift and (mode ~= "Shift" or ctrl)
   watch(tooltip)
   if lastAdded[tooltip] == itemID then return end
   local realm = FI:Realm()
@@ -115,7 +123,6 @@ local function addLines(tooltip, itemID, link, resize)
   local tsm = on.tsm ~= false and FI.TSM:Price(itemID) or nil
   if not (market or vendor or de or cap or tsm) then return end
   local count = stackCount(tooltip)
-  local shift = IsShiftKeyDown()
   local soft, up = FI.colors.soft, FI.colors.up
 
   -- the lines you've left on: { label, key, value, prefix, each, text }. each: the price
@@ -203,7 +210,7 @@ local function addLines(tooltip, itemID, link, resize)
     tooltip:AddDoubleLine(FI.Tr(label), FI.Tr(text), r, g, b, vr, vg, vb)
   end
 
-  if shift then
+  if details then
     local function detail(label, value)
       tooltip:AddDoubleLine(FI.Tr("   " .. label), FI.Tr(value), soft[1], soft[2], soft[3], soft[1], soft[2], soft[3])
     end

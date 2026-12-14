@@ -1788,6 +1788,28 @@ function L:Positions(since, who)
   return a, b
 end
 
+-- Combine the display only; never match one character's sale against another's
+-- purchases. Explicit inter-character mail already carries acquisition cost.
+function L:AccountPositions(since)
+  local me, owners, combined = FI:Me(), {}, {}
+  for who, d in pairs(FI:Realm().ledger or {}) do
+    if type(who) == "string" and (who == me or who ~= "?") and type(d) == "table"
+        and type(d.entries) == "table" and #d.entries > 0 then
+      owners[#owners + 1] = who
+    end
+  end
+  table.sort(owners)
+  for _, who in ipairs(owners) do
+    local positions = self:Positions(since, who)
+    for _, g in ipairs(positions) do
+      local row = { character = who }
+      for k, v in pairs(g) do row[k] = v end
+      combined[#combined + 1] = row
+    end
+  end
+  return combined
+end
+
 function L:PositionsNow(since, who)
   since = since or 0
   local s = self:Summary(0, who)

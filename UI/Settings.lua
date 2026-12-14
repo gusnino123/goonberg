@@ -60,7 +60,11 @@ local function pages()
       end, true, needs = tooltipOn }
   end
   local tooltip = { { "Show Goonberg prices on item tooltips", "Off: Goonberg adds nothing to tooltips.\n\n/goon tooltip on|off",
-    tooltipOn, plain("tooltip") } }
+    tooltipOn, plain("tooltip") },
+    { label = "Show item prices", dropdown = { "Always", "Shift", "Ctrl", "Alt" },
+      get = function() return st().tooltipModifier or "Always" end,
+      set = function(v) st().tooltipModifier = v end,
+      hint = "Hold the selected key while hovering an item. Hold Shift as well for details, or Ctrl when Shift is the selected key. Re-hover the item if the tooltip does not refresh." } }
   for _, e in ipairs(tooltipLines) do tooltip[#tooltip + 1] = e end
 
   -- a page: { name, left column, right column }, a column a list of sections. A page

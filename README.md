@@ -154,6 +154,8 @@ Everything you have up, with prices, bids and when each auction ends, even after
 ### P&L
 A shareable profit card for **Today, 7 days, 30 days or All time**: net profit, ROI (when you flip), sold, bought, the AH cut, your best item and what your bags are worth, with a goblin on a pile of gold. **Share in chat** posts it to your guild; **Screenshot** saves the screen. Trades are read from your AH mail invoices, so open a mailbox to update it.
 
+**Positions → All characters** combines recorded positions and their totals for the selected market on this installation. Each position shows its character. Mail between your characters carries purchase cost without realizing a gain or loss; edit a position only while logged into its character. The P&L Summary card and Leaderboard still report individual characters.
+
 **Leaderboard** (P&L tab): your guild's traders ranked by profit. It's opt-in: turn it on with `/goon share on`, and guildmates see only your P&L totals (today, 7 and 30 days), nothing else.
 
 ### Ledger

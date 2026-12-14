@@ -176,7 +176,11 @@ build()
 assert(#made.toggles == 35 + 9, "toggles: " .. #made.toggles)
 find(made.toggles, "Count trades with players")
 assert(#made.buttons == 6, "buttons: " .. #made.buttons)
-assert(#made.dropdowns == 5, "dropdowns: " .. #made.dropdowns)
+assert(#made.dropdowns == 6, "dropdowns: " .. #made.dropdowns)
+local reveal = find(made.dropdowns, "Show item prices")
+assert(table.concat(reveal.entries, ", ") == "Always, Shift, Ctrl, Alt")
+reveal.pick("Alt")
+assert(fi.settings.tooltipModifier == "Alt")
 assert(table.concat(made.cats.values, ", ") == "General, Tooltips, Auction House, Alerts, Panels, Data, Extras")
 local heads = {}
 for i, h in ipairs(made.headings) do heads[i] = h.label end

@@ -624,6 +624,7 @@ end
 ---@field flash boolean
 ---@field chatAlerts boolean
 ---@field tooltip boolean
+---@field tooltipModifier string   Always, Shift, Ctrl, or Alt
 ---@field tooltipLines table<string, boolean>   item tooltip lines by FI.TOOLTIP_LINES key; false hides one
 ---@field buyMinQty number   the smallest listing the quick-buy key takes (/goon quant); 1 takes any
 ---@field guildSync boolean?
@@ -691,6 +692,7 @@ local defaults = {
     flash = true,
     chatAlerts = true,
     tooltip = true,
+    tooltipModifier = "Always",
     -- which lines the item tooltip shows (Options in the window); see FI.TOOLTIP_LINES
     tooltipLines = { vendor = true, vendorEach = true, market = true, marketEach = true, tsm = true, de = true, cap = true, qty = true },
     -- the smallest listing the quick-buy key takes (/goon quant 20); 1 takes any

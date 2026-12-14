@@ -103,4 +103,24 @@ assert(main[1].realized == 19000 - 10000 and main[1].openUnits == 10)
 update(made(frame()), 1)
 V.rows = { { kind = "step", st = { kind = "zzz", q = 1, cost = 0, e = { t = 1, i = "Tin Ore" } }, g = main[1] } }
 update(made(frame()), 1)
+-- The combined tab preserves each ledger's FIFO and transferred acquisition cost.
+local combined = L:AccountPositions(0)
+local total, held, owners = 0, 0, {}
+for _, g in ipairs(combined) do
+  total, held = total + g.realizedIn, held + g.openUnits
+  owners[g.character] = true
+end
+assert(#combined == 3 and owners.Main and owners["Banky Alt"])
+assert(total == 9000 and held == 15)
+assert(main[1].character == nil, "aggregate must not modify cached character positions")
+V.scope = "All characters"
+V:Refresh()
+local seen = {}
+for _, row in ipairs(V.rows) do
+  if row.kind == "pos" then seen[row.g.character] = true end
+end
+assert(seen.Main and seen["Banky Alt"])
+V.scope = "This character"
+V:Refresh()
+assert(#V.cache.list == 1 and V.cache.list[1].character == nil)
 print("ok")

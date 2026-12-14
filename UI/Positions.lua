@@ -30,7 +30,7 @@ local function signed(v)
 end
 local function setColor(fs, c) fs:SetTextColor(c[1], c[2], c[3]) end
 local function each(total, n) return FI.Coins(math.floor(total / math.max(1, n) + 0.5)) end
-local function key(g) return g.opened .. "|" .. g.name end
+local function key(g) return (g.character and (g.character .. "|") or "") .. g.opened .. "|" .. g.name end
 local function usedOnly(g)
   return g.status == "closed" and (g.usedCost or 0) > 0 and (g.proceeds or 0) == 0 and (g.soldCost or 0) == 0
 end
@@ -148,6 +148,7 @@ local function makeRow(parent)
     local row = self.row
     if not row then return end
     if button == "RightButton" then
+      if row.g.character and row.g.character ~= FI:Me() then return end
       if row.kind == "pos" and row.g.status == "open" and row.g.held then
         local names = {}
         for name in pairs(row.g.held) do names[#names + 1] = name end
@@ -207,7 +208,9 @@ local function makeRow(parent)
       if g.unpriced > 0 then GameTooltip:AddLine(FI.Tr(("%d unit(s) have no market price yet: scan the AH."):format(g.unpriced)), 0.55, 0.58, 0.64) end
     end
     GameTooltip:AddLine(FI.Tr(V.expanded[key(g)] and "|cff9e998fClick to hide the steps.|r" or "|cff9e998fClick to see each step.|r"))
-    if g.status == "open" then
+    if g.character and g.character ~= FI:Me() then
+      GameTooltip:AddLine(FI.Tr("Log in as this character to edit its positions."), C.muted[1], C.muted[2], C.muted[3])
+    elseif g.status == "open" then
       GameTooltip:AddLine(FI.Tr("Right-click: you're keeping it (not for sale)"), C.muted[1], C.muted[2], C.muted[3])
     end
     GameTooltip:Show()
@@ -234,6 +237,7 @@ local function updateRow(r, i)
   if pos then
     if V.expanded[key(g)] then r.arrow:SetDown(true) else r.arrow:SetRight() end
     local tags = {}
+    if g.character then tags[#tags + 1] = g.character end
     if g.crafted then tags[#tags + 1] = "crafted" end
     if g.disenchanted then tags[#tags + 1] = "DE'd" end
     if g.deal then tags[#tags + 1] = "Deals tab" end
@@ -323,6 +327,12 @@ function V:Build(parent)
   local views = FI.PnLTab and FI.PnLTab.viewChoice
   if views then show:SetPoint("LEFT", views, "RIGHT", 16, 0) else show:SetPoint("TOPLEFT", 300, -14) end
   show:Select(self.show)
+  local scope = W.Dropdown(f, { "This character", "All characters" }, function(v)
+    V.scope = v
+    V:Refresh()
+  end, 138)
+  scope:SetPoint("LEFT", show, "RIGHT", 8, 0)
+  scope:Select(self.scope or "This character")
   local periods = W.Dropdown(f, FI.PnLTab.PERIODS, function(v)
     FI.PnLTab.period = v
     if FI.PnLTab.periodChoice then FI.PnLTab.periodChoice:Select(v) end
@@ -382,9 +392,10 @@ function V:Refresh()
   self.periodChoice:Select(P.period)
   -- (reused until trades, prices or the period change, so expanding and sorting are instant)
   local since = P.since and P.since(P.period) or 0
-  local ck = math.floor(since / 60) .. "|" .. tostring(FI.settings and FI.settings.ownMats)
+  local all = self.scope == "All characters"
+  local ck = tostring(all) .. "|" .. math.floor(since / 60) .. "|" .. tostring(FI.settings and FI.settings.ownMats)
   if not self.cache or self.cache.key ~= ck then
-    self.cache = { key = ck, list = (FI.Ledger:Positions(since)) }
+    self.cache = { key = ck, list = (all and FI.Ledger:AccountPositions(since) or FI.Ledger:Positions(since)) }
   end
   local list = self.cache.list
   -- the numbers up top: closed positions for wins, everything for realized
@@ -465,14 +476,14 @@ function V:Refresh()
   MONEY.cost:Fit(rows, function(row) return row.kind == "pos" and row.g.cost end)
   MONEY.proceeds:Fit(rows, function(row) return row.kind == "pos" and row.g.proceeds end)
   MONEY.realized:Fit(rows, function(row) return row.kind == "pos" and row.g.realized end)
-  local k = P.period .. "|" .. self.show .. "|" .. st.sort .. st.dir
+  local k = tostring(all) .. "|" .. P.period .. "|" .. self.show .. "|" .. st.sort .. st.dir
   if k ~= self.listKey then self.listKey = k; self.list.offset = 0 end
   self.list:SetCount(#rows)
   self.empty:SetShown(#rows == 0)
   self.empty:SetText(FI.Tr(#list > 0 and ("No " .. self.show:lower() .. " positions in this period.") or EMPTY))
 end
 
-for _, ev in ipairs({ "FI_LEDGER_CHANGED", "FI_SCAN_DONE", "FI_DATA_MERGED", "FI_MARKET_CHANGED" }) do
+for _, ev in ipairs({ "FI_LEDGER_CHANGED", "FI_SCAN_DONE", "FI_DATA_MERGED", "FI_MARKET_CHANGED", "FI_PARTNER_CHANGED" }) do
   FI:On(ev, function()
     V.cache = nil
     if ev == "FI_LEDGER_CHANGED" and V.frame and V.frame:IsVisible() then V:Refresh() end
