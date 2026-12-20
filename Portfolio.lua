@@ -1,8 +1,9 @@
 -- Goonberg Terminal: net worth across your characters
--- Gold, bags, bank, auctions you have up and mail on the way, for every character
--- you play on this faction, valued at today's market prices. Gold and bag contents
--- are saved per character as you play (the bank is already saved by Ledger.lua and
--- auctions by Auctions.lua), so an alt's worth shows while you're on another.
+-- Gold, bags, bank, auctions you have up, mailbox contents and mail on the way,
+-- for every character you play on this faction, valued at today's market prices.
+-- Gold, bag contents and mailbox contents are saved per character as you play (the
+-- bank is already saved by Ledger.lua and auctions by Auctions.lua), so an alt's
+-- worth shows while you're on another.
 -- Unrealized gains come from the P&L ledger: open positions (bought or crafted, not
 -- sold yet) at today's price against what they cost.
 -- A net worth line over time is kept too: one point an hour, one a day after two weeks.
@@ -16,12 +17,21 @@ local DAY = 86400
 local LOG_EVERY = 3600     -- at most one point an hour (a newer one replaces it)
 local LOG_FINE_DAYS = 14   -- after that, one point a day
 
+---@class GT.WealthMail
+---@field gold integer       copper attached to non-COD mail in the inbox
+---@field items table<integer, integer>  itemID -> count
+---@field t integer          when the mailbox was last read
+---@field complete boolean?  false when capped or partly loaded
+---@field shown integer?
+---@field total integer?
+
 ---@class GT.Wealth
 ---@field gold integer?     copper on hand, last we saw
 ---@field goldT integer?
 ---@field bags table<integer, integer>?  itemID -> count, things you could sell
 ---@field bagsT integer?
 ---@field bagsBound integer? soulbound stacks (not counted)
+---@field mail GT.WealthMail? mailbox snapshot, last we saw
 
 local function me() return FI:Me() end
 
@@ -107,6 +117,55 @@ function P:SaveBags()
   d.bags, d.bagsT, d.bagsBound = items, time(), bound
 end
 
+-- Mailbox contents (non-COD attached gold and items by itemID). COD mail isn't
+-- yours until you pay for it, so it's skipped.
+-- allowEmpty: an empty inbox counts (when it's surely loaded, not still loading)
+-- allowPartial: save even if some visible mails haven't finished loading (e.g. on close)
+function P:SaveMail(allowEmpty, allowPartial)
+  if not FI.db or not (GetInboxNumItems and GetInboxHeaderInfo and GetInboxItem) then return end
+  if me() == "?" then return end
+  local shown, total = GetInboxNumItems()
+  shown = shown or 0
+  if shown == 0 then
+    if not allowEmpty or (total or 0) > 0 then return false end
+    local d = mine()
+    d.mail = { gold = 0, items = {}, t = time(), complete = true, shown = 0, total = 0 }
+    FI:Fire("FI_MAIL_CHANGED")
+    return true
+  end
+  self.mailSeenNonEmpty = true
+  local gold, items, loading = 0, {}, false
+  local complete = (total or shown) <= shown
+  for i = 1, shown do
+    local _, _, _, subject, money, cod, _, attachments = GetInboxHeaderInfo(i)
+    if type(subject) ~= "string" then loading = true end
+    if (tonumber(cod) or 0) <= 0 then
+      if type(money) == "number" and money > 0 then gold = gold + money end
+      local counted = 0
+      for a = 1, (_G.ATTACHMENTS_MAX_RECEIVE or 16) do
+        local _, itemID, _, count = GetInboxItem(i, a)
+        if type(itemID) ~= "number" and GetInboxItemLink then
+          local link = GetInboxItemLink(i, a)
+          if type(link) == "string" then
+            itemID = (FI.ItemIDFromLink and FI:ItemIDFromLink(link)) or tonumber(link:match("item:(%d+)"))
+          end
+        end
+        if type(itemID) == "number" and itemID > 0 then
+          counted = counted + 1
+          items[itemID] = (items[itemID] or 0) + (tonumber(count) or 1)
+        end
+      end
+      if type(attachments) == "number" and counted < attachments then loading = true end
+    end
+  end
+  if loading and not allowPartial then return false end
+  if loading then complete = false end
+  local d = mine()
+  d.mail = { gold = gold, items = items, t = time(), complete = complete, shown = shown, total = total or shown }
+  FI:Fire("FI_MAIL_CHANGED")
+  return true
+end
+
 -- ---------------------------------------------------------------------------
 -- Valuing
 -- ---------------------------------------------------------------------------
@@ -146,8 +205,9 @@ end
 -- (nil: the market you're viewing). Auctions are always valued at their own
 -- auction house's price, since that's where they'll sell.
 -- Returns { who, gold, goldT, bags, bagsT, bank, bankT, ah, ahCount, ahAtBuyout,
---   mailGold, mailItems, mail, total, unpriced,
---   held = { [itemID] = {bags, bank, ah, mail, value} } }
+--   mailBoxGold, mailBoxItems, mailPendingGold, mailPendingItems,
+--   mailGold, mailItems, mail, mailT, mailComplete, mailShown, mailTotal,
+--   total, unpriced, held = { [itemID] = {bags, bank, ah, mail, value} } }
 -- (value: what those units are worth, counted as above, each auction at its own AH;
 -- nil when none of them has a price)
 function P:Character(who, which)
@@ -155,7 +215,8 @@ function P:Character(who, which)
   local home = FI:Market("home")
   local w = (home.wealth or {})[who] or {}
   local c = { who = who, gold = w.gold, goldT = w.goldT, bags = 0, bagsT = w.bagsT, bank = 0, ah = 0,
-    ahCount = 0, ahAtBuyout = 0, mailGold = 0, mailItems = 0, unpriced = 0, held = {} }
+    ahCount = 0, ahAtBuyout = 0, mailBoxGold = 0, mailBoxItems = 0, mailPendingGold = 0, mailPendingItems = 0,
+    mailGold = 0, mailItems = 0, unpriced = 0, held = {} }
   if c.gold == nil then
     -- never saved here (a character from before Net Worth): the gold list's amount
     local g = listed(who)
@@ -185,6 +246,21 @@ function P:Character(who, which)
     end
   end
 
+  local mail = w.mail
+  local mailT = type(mail) == "table" and mail.t or nil
+  if type(mail) == "table" then
+    c.mailT = mail.t
+    c.mailComplete = mail.complete
+    c.mailShown = mail.shown
+    c.mailTotal = mail.total
+    c.mailBoxGold = mail.gold or 0
+    for id, n in pairs(mail.items or {}) do
+      local v = worth(id, n, which)
+      if v then c.mailBoxItems = c.mailBoxItems + v else c.unpriced = c.unpriced + 1 end
+      hold(id, "mail", n, v)
+    end
+  end
+
   -- auctions up, at the market price of the AH they're on (not your asking price).
   -- One with no market price there counts at its buyout, less the cut.
   local a = home.auctions and home.auctions[who]
@@ -205,17 +281,22 @@ function P:Character(who, which)
         end
       end
     end
-    -- mail on the way: gold from sales, and items coming back from auctions that ran out
+    -- mail still on the way (due after the last mailbox snapshot, so anything
+    -- already seen in the inbox isn't counted twice)
     for _, m in ipairs(a.incoming or {}) do
-      if m.expired then
-        local v = worth(m.id, m.q or 1, which)
-        if v then c.mailItems = c.mailItems + v else c.unpriced = c.unpriced + 1 end
-        hold(m.id, "mail", m.q or 1, v)
-      else
-        c.mailGold = c.mailGold + (m.net or 0)
+      if not mailT or (m.due or math.huge) > mailT then
+        if m.expired then
+          local v = worth(m.id, m.q or 1, which)
+          if v then c.mailPendingItems = c.mailPendingItems + v else c.unpriced = c.unpriced + 1 end
+          hold(m.id, "mail", m.q or 1, v)
+        else
+          c.mailPendingGold = c.mailPendingGold + (m.net or 0)
+        end
       end
     end
   end
+  c.mailGold = c.mailBoxGold + c.mailPendingGold
+  c.mailItems = c.mailBoxItems + c.mailPendingItems
   c.mail = c.mailGold + c.mailItems
   c.total = (c.gold or 0) + c.bags + c.bank + c.ah + c.mail
   return c
@@ -226,12 +307,15 @@ end
 function P:All(which)
   local list = {}
   local t = { who = "All characters", gold = 0, bags = 0, bank = 0, ah = 0, ahCount = 0, ahAtBuyout = 0,
+    mailBoxGold = 0, mailBoxItems = 0, mailPendingGold = 0, mailPendingItems = 0,
     mailGold = 0, mailItems = 0, mail = 0, total = 0, unpriced = 0, held = {}, noGold = 0 }
   for _, who in ipairs(self:Characters()) do
     local c = self:Character(who, which)
     list[#list + 1] = c
     if c.gold then t.gold = t.gold + c.gold else t.noGold = t.noGold + 1 end
-    for _, k in ipairs({ "bags", "bank", "ah", "ahCount", "ahAtBuyout", "mailGold", "mailItems", "mail", "total", "unpriced" }) do
+    for _, k in ipairs({ "bags", "bank", "ah", "ahCount", "ahAtBuyout",
+      "mailBoxGold", "mailBoxItems", "mailPendingGold", "mailPendingItems",
+      "mailGold", "mailItems", "mail", "total", "unpriced" }) do
       t[k] = t[k] + c[k]
     end
     for id, h in pairs(c.held) do
@@ -461,7 +545,40 @@ FI:On("PLAYER_REGEN_ENABLED", function()
   if bags then P:SaveBags() end
   if bags or record then recordSoon() end
 end)
-for _, e in ipairs({ "FI_BANK_CHANGED", "FI_AUCTIONS_CHANGED" }) do
+FI:On("MAIL_SHOW", function()
+  P.mailOpen = true
+  P.mailShownAt = time()
+  P.mailSeenNonEmpty = false
+  P.mailDirty = false
+  P:SaveMail(false)
+end)
+FI:On("MAIL_INBOX_UPDATE", function()
+  if not P.mailOpen then return end
+  P.mailDirty = true
+  local shown, total = GetInboxNumItems and GetInboxNumItems()
+  if (shown or 0) == 0 and (total or 0) == 0 and P.mailSeenNonEmpty then
+    if P:SaveMail(true) then P.mailDirty = false end
+    return
+  end
+  FI:Debounce("worthMail", 0.2, function()
+    if not P.mailOpen then return end
+    if P:SaveMail(P.mailSeenNonEmpty or time() - (P.mailShownAt or time()) >= 1) then
+      P.mailDirty = false
+    end
+  end)
+end)
+FI:On("MAIL_CLOSED", function()
+  local shownAt = P.mailShownAt or time()
+  local seen = P.mailSeenNonEmpty
+  local dirty = P.mailDirty
+  P.mailOpen, P.mailShownAt, P.mailSeenNonEmpty, P.mailDirty = false, nil, false, false
+  local w = store()[me()]
+  if not dirty and w and w.mail and w.mail.t >= shownAt then return end
+  -- Never trust an empty read on close when this visit saw mail: the client can
+  -- clear the inbox before MAIL_CLOSED fires.
+  P:SaveMail(not seen and time() - shownAt >= 1.5, true)
+end)
+for _, e in ipairs({ "FI_BANK_CHANGED", "FI_AUCTIONS_CHANGED", "FI_MAIL_CHANGED" }) do
   FI:On(e, recordSoon)
 end
 FI:On("PLAYER_LOGOUT", function()

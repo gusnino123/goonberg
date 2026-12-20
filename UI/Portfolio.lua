@@ -1,6 +1,6 @@
 -- Goonberg Terminal: Net Worth tab
--- What you own across your characters: gold, bags, bank, auctions up and mail on the
--- way, valued at market prices less the AH cut. A line of your net worth over time,
+-- What you own across your characters: gold, bags, bank, auctions up and mail
+-- (in your inbox and on the way), valued at market prices less the AH cut. A line of your net worth over time,
 -- your unrealized gains (open positions from the P&L at today's price against their
 -- cost), and a table by character or by item. Data: Portfolio.lua.
 ---@type string, GoonbergTerminal
@@ -18,7 +18,7 @@ local ROW_H = 26
 -- the cards when the window is taller, leaving the table at least TABLE_MIN
 local MID_MIN, MID_SHARE, TABLE_MIN = 172, 0.5, 170
 local GAINS_MIN_W, GAINS_MAX_W = 250, 380
-local CARDS = { { "gold", "Gold" }, { "bags", "Bags" }, { "bank", "Bank" }, { "ah", "On the AH" }, { "mail", "Mail on the way" } }
+local CARDS = { { "gold", "Gold" }, { "bags", "Bags" }, { "bank", "Bank" }, { "ah", "On the AH" }, { "mail", "Mail" } }
 local SPANS = { "1W", "1M", "3M", "All" }
 local SPAN_SECONDS = { ["1W"] = 7 * DAY, ["1M"] = 30 * DAY, ["3M"] = 91 * DAY }
 
@@ -143,6 +143,7 @@ local function makeCharRow(parent)
     seen("Gold last seen", c.goldT, "not yet: log in on them once")
     seen("Bags last seen", c.bagsT, "not yet: log in on them once")
     seen("Bank last seen", c.bankT, "not yet: open their bank once")
+    seen("Mail last seen", c.mailT, "not yet: open their mailbox once")
     if c.ahCount > 0 then GameTooltip:AddDoubleLine(FI.Tr("Auctions up"), FI.Tr(FI.Number(c.ahCount)), soft[1], soft[2], soft[3], 1, 1, 1) end
     hint("Click to see only this character.")
     GameTooltip:Show()
@@ -429,9 +430,9 @@ function T:Build(parent)
   hit:SetScript("OnEnter", function(b)
     GameTooltip:SetOwner(b, "ANCHOR_BOTTOMRIGHT")
     GameTooltip:AddLine(FI.Tr("Net worth"))
-    tipLine(("Gold, plus what your bags, bank, auctions up and mail on the way would bring at %s prices, less the AH cut (%s)."):format(FI:MarketName(), FI:CutText()))
+    tipLine(("Gold, plus what your bags, bank, auctions up and mail (in your mailbox and on the way) would bring at %s prices, less the AH cut (%s)."):format(FI:MarketName(), FI:CutText()))
     tipLine("Auctions count at the market price of the auction house they're on, not your asking price.")
-    hint("Soulbound items and gear you're wearing don't count. An alt's gold and bags are as of when you last played them; their bank, when you last opened it.")
+    hint("Soulbound items and gear you're wearing don't count. An alt's gold and bags are as of when you last played them; their bank and mailbox, when you last opened them.")
     GameTooltip:Show()
   end)
   hit:SetScript("OnLeave", GameTooltip_Hide)
@@ -530,11 +531,16 @@ function T:CardTip(b)
     hint("Read each time you open the Auction House.")
   elseif b.key == "mail" then
     local soft = C.soft
-    GameTooltip:AddDoubleLine(FI.Tr("Gold from sales"), FI.Tr(FI.Coins(s.mailGold)), soft[1], soft[2], soft[3], 1, 1, 1)
-    GameTooltip:AddDoubleLine(FI.Tr("Items coming back"), FI.Tr(FI.Coins(s.mailItems)), soft[1], soft[2], soft[3], 1, 1, 1)
-    hint("Sales pay out an hour later by mail; auctions that ran out send the item back.")
+    GameTooltip:AddDoubleLine(FI.Tr("Gold in mailbox"), FI.Tr(FI.Coins(s.mailBoxGold or 0)), soft[1], soft[2], soft[3], 1, 1, 1)
+    GameTooltip:AddDoubleLine(FI.Tr("Items in mailbox"), FI.Tr(FI.Coins(s.mailBoxItems or 0)), soft[1], soft[2], soft[3], 1, 1, 1)
+    GameTooltip:AddDoubleLine(FI.Tr("Gold on the way"), FI.Tr(FI.Coins(s.mailPendingGold or 0)), soft[1], soft[2], soft[3], 1, 1, 1)
+    GameTooltip:AddDoubleLine(FI.Tr("Items on the way"), FI.Tr(FI.Coins(s.mailPendingItems or 0)), soft[1], soft[2], soft[3], 1, 1, 1)
+    if self.who ~= "*" and s.mailComplete == false and s.mailShown and s.mailTotal and s.mailShown < s.mailTotal then
+      hint(("Only the first %d of %d mails were visible when last read."):format(s.mailShown, s.mailTotal))
+    end
+    hint("Mailbox contents are read each time you open it (COD mail you'd have to pay for isn't counted). Sales pay out an hour later; expired or cancelled auctions send the item back.")
   end
-  if (s.unpriced or 0) > 0 and b.key ~= "gold" and b.key ~= "mail" then
+  if (s.unpriced or 0) > 0 and b.key ~= "gold" then
     hint(("%s things have no price yet and count as nothing until a scan prices them."):format(FI.Number(s.unpriced)))
   end
   GameTooltip:Show()
@@ -622,7 +628,17 @@ function T:Refresh()
     cards.bank.sub:SetText(FI.Tr(s.bankT and ("seen " .. FI.Ago(s.bankT)) or "open their bank once"))
   end
   cards.ah.sub:SetText(FI.Tr(("%d auction%s up"):format(s.ahCount, s.ahCount == 1 and "" or "s")))
-  cards.mail.sub:SetText(FI.Tr(s.mail > 0 and (s.mailItems > 0 and "gold and returned items" or "gold from sales") or "nothing on the way"))
+  local inBox = (s.mailBoxGold or 0) + (s.mailBoxItems or 0)
+  local inTransit = (s.mailPendingGold or 0) + (s.mailPendingItems or 0)
+  if inBox > 0 and inTransit > 0 then
+    cards.mail.sub:SetText(FI.Tr("in mailbox and on the way"))
+  elseif inBox > 0 then
+    cards.mail.sub:SetText(FI.Tr(self.who ~= "*" and s.mailT and ("seen " .. FI.Ago(s.mailT)) or "in mailbox"))
+  elseif inTransit > 0 then
+    cards.mail.sub:SetText(FI.Tr(s.mailPendingItems > 0 and "gold and returned items" or "gold from sales"))
+  else
+    cards.mail.sub:SetText(FI.Tr(self.who ~= "*" and s.mailT and ("seen " .. FI.Ago(s.mailT)) or "nothing in mail"))
+  end
 
   -- unrealized gains
   local g = Pf:Gains(whos, s.held)
@@ -687,6 +703,6 @@ end
 local function refreshIfShown()
   if T.frame and T.frame:IsVisible() then FI:Debounce("portfolioTab", 0.3, function() T:Refresh() end) end
 end
-for _, e in ipairs({ "FI_WORTH_CHANGED", "FI_BANK_CHANGED", "FI_AUCTIONS_CHANGED", "FI_ITEM_LOADED", "PLAYER_MONEY", "BAG_UPDATE_DELAYED" }) do
+for _, e in ipairs({ "FI_WORTH_CHANGED", "FI_BANK_CHANGED", "FI_AUCTIONS_CHANGED", "FI_MAIL_CHANGED", "FI_ITEM_LOADED", "PLAYER_MONEY", "BAG_UPDATE_DELAYED" }) do
   FI:On(e, refreshIfShown)
 end

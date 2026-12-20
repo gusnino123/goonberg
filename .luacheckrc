@@ -68,7 +68,7 @@ read_globals = {
   "GetPlayerTradeMoney", "GetTargetTradeMoney", "GetSendMailMoney", "GetSendMailCOD",
 
   -- Mail, merchants, loot, Adventure Guide
-  "GetInboxNumItems", "GetInboxHeaderInfo", "GetInboxItem", "GetInboxInvoiceInfo",
+  "GetInboxNumItems", "GetInboxHeaderInfo", "GetInboxItem", "GetInboxItemLink", "GetInboxInvoiceInfo",
   "GetMerchantNumItems", "GetMerchantItemInfo", "GetMerchantItemLink",
   "GetNumLootItems", "GetLootSlotInfo", "GetLootSlotLink", "GetLootSourceInfo",
   "EJ_GetNumTiers", "EJ_SelectTier", "EJ_GetInstanceByIndex", "EJ_SelectInstance",
